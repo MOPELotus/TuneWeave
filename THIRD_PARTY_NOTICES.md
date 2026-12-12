@@ -97,6 +97,9 @@ under TuneWeave's architecture.
 - Reviewed commit: `719a6f4e993f72e49d8514b2b2a4c1153c5e5719`
 - Additional reviewed commit: `32fe0f9a95a51bcdf1c35576ecaf8aa5a786039b`
   (media sample allocation and signer response validation research).
+- Additional reviewed commit: `b60422e7f49b28ba9d9851e73aa92d79661d9c72`
+  (bounded remote signing retry research; independently implemented for the
+  TuneWeave signing protocol without retrying platform business requests).
 - License: GNU Affero General Public License v3.0
 - Used for: identifying official Soda recent-playback and music-wall endpoint
   contracts, independently tested against official services.

@@ -6,12 +6,12 @@ use std::{
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use reqwest::{
     Client,
-    header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue},
+    header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, RETRY_AFTER},
     redirect::Policy,
 };
 use serde::Deserialize;
@@ -135,6 +135,7 @@ impl SodaBdmsSigner {
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(10))
             .redirect(Policy::none())
+            .retry(reqwest::retry::never())
             .build()
             .map_err(|_| signer_configuration_error())?;
         Ok(Self {
@@ -337,44 +338,126 @@ impl SignerChannel {
     }
 }
 
+// The budget covers both attempts, body reads and the backoff. Retrying the
+// signing computation never repeats the platform request that will use it.
+const REMOTE_SIGNER_BUDGET: Duration = Duration::from_secs(22);
+const REMOTE_SIGNER_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(10);
+const REMOTE_SIGNER_BACKOFF: Duration = Duration::from_millis(200);
+const REMOTE_SIGNER_MAX_BACKOFF: Duration = Duration::from_secs(2);
+
 impl RemoteSigner {
     async fn exchange(&self, request: serde_json::Value) -> Result<SignerResponse> {
         let request = serde_json::to_vec(&request).map_err(|_| signer_runtime_error())?;
         if request.len() > MAX_SIGNER_MESSAGE_BYTES {
             return Err(signer_runtime_error());
         }
+        tokio::time::timeout(REMOTE_SIGNER_BUDGET, async {
+            match self.attempt(&request).await {
+                Ok(response) => Ok(response),
+                Err((error, None)) => Err(error),
+                Err((_, Some(delay))) => {
+                    tokio::time::sleep(delay).await;
+                    self.attempt(&request).await.map_err(|(error, _)| error)
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| Err(signer_service_unavailable_error()))
+    }
+
+    async fn attempt(
+        &self,
+        request: &[u8],
+    ) -> std::result::Result<SignerResponse, (TuneWeaveError, Option<Duration>)> {
+        let transient = || {
+            (
+                signer_service_unavailable_error(),
+                Some(REMOTE_SIGNER_BACKOFF),
+            )
+        };
+        let invalid = || (signer_runtime_error(), None);
         let mut response = self
             .http
             .post(self.endpoint.clone())
             .bearer_auth(&self.token)
             .header(CONTENT_TYPE, "application/json")
-            .body(request)
+            .timeout(REMOTE_SIGNER_ATTEMPT_TIMEOUT)
+            .body(request.to_vec())
             .send()
             .await
-            .map_err(|_| signer_service_unavailable_error())?;
-        if !response.status().is_success()
-            || response
-                .content_length()
-                .is_some_and(|length| length > MAX_SIGNER_MESSAGE_BYTES as u64)
+            .map_err(|_| transient())?;
+        let status = response.status();
+        let delay = signer_retry_after(response.headers().get(RETRY_AFTER));
+        if response
+            .content_length()
+            .is_some_and(|length| length > MAX_SIGNER_MESSAGE_BYTES as u64)
         {
-            return Err(signer_service_unavailable_error());
+            return Err(invalid());
         }
         let mut bytes = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|_| signer_service_unavailable_error())?
-        {
+        while let Some(chunk) = response.chunk().await.map_err(|_| transient())? {
             if bytes.len().saturating_add(chunk.len()) > MAX_SIGNER_MESSAGE_BYTES {
-                return Err(signer_runtime_error());
+                return Err(invalid());
             }
             bytes.extend_from_slice(&chunk);
         }
-        serde_json::from_slice(&bytes).map_err(|json_cause| {
-            let mapped = signer_runtime_error();
-            mapped.with_json_source(&json_cause)
-        })
+        let value: Option<serde_json::Value> = if bytes.is_empty() {
+            None
+        } else {
+            Some(serde_json::from_slice(&bytes).map_err(|json_cause| {
+                (signer_runtime_error().with_json_source(&json_cause), None)
+            })?)
+        };
+        let code = value
+            .as_ref()
+            .and_then(|v| v.get("code"))
+            .and_then(|v| v.as_str());
+        let permanent = matches!(
+            code,
+            Some("INVALID_REQUEST" | "UNAUTHORIZED" | "SIGNER_UNAVAILABLE")
+        );
+        let busy = value
+            .as_ref()
+            .is_some_and(|v| v.get("ok") == Some(&serde_json::Value::Bool(false)))
+            && matches!(code, Some("BUSY" | "RATE_LIMITED"));
+        if !status.is_success() || busy {
+            let retry = !permanent
+                && (status.as_u16() == 429
+                    || status.is_server_error()
+                    || (status.is_success() && busy));
+            return Err((
+                signer_service_unavailable_error()
+                    .retryable(retry)
+                    .with_details(serde_json::json!({"signer_http_status": status.as_u16()})),
+                if retry { delay } else { None },
+            ));
+        }
+        // Strict success parsing remains unchanged: malformed output, explicit
+        // rejection and empty/invalid signatures are never retried.
+        serde_json::from_slice(&bytes)
+            .map_err(|json_cause| (signer_runtime_error().with_json_source(&json_cause), None))
     }
+}
+
+fn signer_retry_after(value: Option<&HeaderValue>) -> Option<Duration> {
+    let delay = value
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| {
+            value
+                .trim()
+                .parse::<u64>()
+                .ok()
+                .map(Duration::from_secs)
+                .or_else(|| {
+                    httpdate::parse_http_date(value)
+                        .ok()
+                        .map(|date| date.duration_since(SystemTime::now()).unwrap_or_default())
+                })
+        })
+        .unwrap_or(REMOTE_SIGNER_BACKOFF);
+    // A longer server delay cannot fit our bounded retry policy. Do not retry
+    // early and violate the service's limit.
+    (delay <= REMOTE_SIGNER_MAX_BACKOFF).then_some(delay)
 }
 
 fn map_native_response(response: SignerResponse) -> Result<HeaderMap> {
@@ -650,6 +733,166 @@ mod tests {
         }
         let with_userinfo = base.replacen("://", "://user:pass@", 1);
         assert!(map(format!("{with_userinfo}?{pairs}&a_bogus=signed")).is_err());
+    }
+
+    async fn retry_test_signer(
+        responses: Vec<Option<String>>,
+    ) -> (SodaBdmsSigner, tokio::task::JoinHandle<Vec<Vec<u8>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            let mut requests = Vec::new();
+            for response in responses {
+                let Ok(Ok((mut socket, _))) =
+                    tokio::time::timeout(Duration::from_millis(500), listener.accept()).await
+                else {
+                    break;
+                };
+                let mut bytes = Vec::new();
+                loop {
+                    let mut buf = [0_u8; 1024];
+                    let n = socket.read(&mut buf).await.unwrap();
+                    assert!(n > 0);
+                    bytes.extend_from_slice(&buf[..n]);
+                    if let Some(end) = bytes.windows(4).position(|v| v == b"\r\n\r\n") {
+                        let headers = std::str::from_utf8(&bytes[..end]).unwrap();
+                        let length = headers
+                            .lines()
+                            .find_map(|line| {
+                                line.split_once(':')
+                                    .filter(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                                    .map(|(_, v)| v.trim().parse::<usize>().unwrap())
+                            })
+                            .unwrap_or(0);
+                        if bytes.len() >= end + 4 + length {
+                            break;
+                        }
+                    }
+                }
+                requests.push(bytes);
+                if let Some(response) = response {
+                    socket.write_all(response.as_bytes()).await.unwrap();
+                    socket.shutdown().await.unwrap();
+                }
+            }
+            requests
+        });
+        (SodaBdmsSigner::test_remote(&origin), task)
+    }
+
+    fn retry_reply(status: &str, body: &str) -> Option<String> {
+        Some(format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nRetry-After: 0\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ))
+    }
+
+    async fn native_test_signature(signer: &SodaBdmsSigner) -> Result<HeaderMap> {
+        signer
+            .sign(
+                "7100000000000000001".into(),
+                "https://api.qishui.com/luna/pc/search/track?q=test".into(),
+                Vec::new(),
+            )
+            .await
+    }
+
+    const RETRY_TEST_SUCCESS: &str = r#"{"ok":true,"headers":{"x-helios":"h","x-medusa":"m"}}"#;
+
+    #[tokio::test]
+    async fn remote_signer_retries_only_one_transient_signing_request_with_identical_payload() {
+        for first in [
+            None,
+            retry_reply("503 Service Unavailable", ""),
+            retry_reply("429 Too Many Requests", ""),
+            retry_reply("200 OK", r#"{"ok":false,"code":"BUSY"}"#),
+        ] {
+            let (signer, task) =
+                retry_test_signer(vec![first, retry_reply("200 OK", RETRY_TEST_SUCCESS)]).await;
+            assert_eq!(
+                native_test_signature(&signer).await.unwrap()["x-helios"],
+                "h"
+            );
+            let requests = task.await.unwrap();
+            assert_eq!(requests.len(), 2);
+            assert_eq!(requests[0], requests[1]);
+        }
+    }
+
+    #[tokio::test]
+    async fn remote_signer_does_not_retry_permanent_invalid_or_empty_signatures() {
+        for first in [
+            retry_reply("401 Unauthorized", ""),
+            retry_reply("400 Bad Request", ""),
+            retry_reply(
+                "500 Internal Server Error",
+                r#"{"ok":false,"code":"SIGNER_UNAVAILABLE"}"#,
+            ),
+            retry_reply("200 OK", r#"{"ok":false}"#),
+            retry_reply("200 OK", "not JSON"),
+            retry_reply(
+                "200 OK",
+                r#"{"ok":true,"headers":{"x-helios":"","x-medusa":"m"}}"#,
+            ),
+        ] {
+            let (signer, task) =
+                retry_test_signer(vec![first, retry_reply("200 OK", RETRY_TEST_SUCCESS)]).await;
+            assert!(native_test_signature(&signer).await.is_err());
+            assert_eq!(task.await.unwrap().len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn remote_signer_exhaustion_returns_last_status_without_a_third_attempt() {
+        let (signer, task) = retry_test_signer(vec![
+            retry_reply("503 Service Unavailable", ""),
+            retry_reply("502 Bad Gateway", ""),
+            retry_reply("200 OK", RETRY_TEST_SUCCESS),
+        ])
+        .await;
+        let error = native_test_signature(&signer).await.unwrap_err();
+        assert_eq!(error.details["signer_http_status"], 502);
+        assert_eq!(task.await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn remote_signer_does_not_retry_before_a_long_retry_after() {
+        for header in [
+            "60".to_owned(),
+            httpdate::fmt_http_date(SystemTime::now() + Duration::from_secs(60)),
+        ] {
+            let reply = retry_reply("429 Too Many Requests", "")
+                .unwrap()
+                .replace("Retry-After: 0", &format!("Retry-After: {header}"));
+            let (signer, task) =
+                retry_test_signer(vec![Some(reply), retry_reply("200 OK", RETRY_TEST_SUCCESS)])
+                    .await;
+            assert!(native_test_signature(&signer).await.is_err());
+            assert_eq!(task.await.unwrap().len(), 1);
+        }
+    }
+
+    #[test]
+    fn remote_signer_retry_after_is_bounded_and_accepts_dates() {
+        assert_eq!(signer_retry_after(None), Some(REMOTE_SIGNER_BACKOFF));
+        assert_eq!(
+            signer_retry_after(Some(&HeaderValue::from_static("60"))),
+            None
+        );
+        assert_eq!(
+            signer_retry_after(Some(&HeaderValue::from_static("0"))),
+            Some(Duration::ZERO)
+        );
+        let date = httpdate::fmt_http_date(SystemTime::now() + Duration::from_secs(60));
+        assert_eq!(
+            signer_retry_after(Some(&HeaderValue::from_str(&date).unwrap())),
+            None
+        );
+        assert_eq!(
+            signer_retry_after(Some(&HeaderValue::from_static("garbage"))),
+            Some(REMOTE_SIGNER_BACKOFF)
+        );
     }
 
     #[tokio::test]
