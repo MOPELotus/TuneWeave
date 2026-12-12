@@ -25,7 +25,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # Keep the build and Nehalem test on the same pre-26.04 userspace.
+          - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             binary: tuneweave
             asset_platform: linux
