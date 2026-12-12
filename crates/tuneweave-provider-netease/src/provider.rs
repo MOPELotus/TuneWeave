@@ -3034,11 +3034,35 @@ impl MusicProvider for NeteaseProvider {
         let id = parse_numeric_id("track", id)?;
         let client = self.client_for(account)?;
         require_authenticated_client(&client, "track subscription")?;
+        let user_id = authenticated_user_id(&client, account.unwrap_or("default")).await?;
+        let check_session = || {
+            if self.client_for(account)?.same_upload_session(&client) {
+                Ok(())
+            } else {
+                Err(TuneWeaveError::new(
+                    ErrorCode::Conflict,
+                    "NetEase account changed during track subscription",
+                )
+                .with_platform(Platform::Netease))
+            }
+        };
+        check_session()?;
         let payload = netease_track_subscription_payload(id, subscribed)?;
         let response = client
             .request_xeapi_with_check_token("/api/v1/radio/like", payload)
-            .await?;
+            .await
+            .map_err(unconfirmed_track_subscription)?;
         ensure_account_access(&client, &response.body, "track subscription")?;
+        confirm_track_subscription(id, subscribed, || async {
+            check_session()?;
+            let result = client
+                .request_eapi("/api/song/like/get", json!({"uid": &user_id}))
+                .await?;
+            check_session()?;
+            Ok(result.body)
+        })
+        .await
+        .map_err(unconfirmed_track_subscription)?;
         Ok(SubscriptionResult {
             resource_ref: ResourceRef::new(Platform::Netease, id.to_string())
                 .map_err(|_| TuneWeaveError::invalid_request("invalid NetEase track reference"))?,
@@ -3046,6 +3070,7 @@ impl MusicProvider for NeteaseProvider {
             extensions: Extensions::from([
                 ("protocol".to_owned(), json!("xeapi")),
                 ("check_token_version".to_owned(), json!("v3")),
+                ("verified".to_owned(), json!(true)),
                 ("response".to_owned(), response.body),
             ]),
         })
@@ -12031,6 +12056,46 @@ fn netease_stream_request(
             )
         }
     })
+}
+
+fn unconfirmed_track_subscription(mut error: TuneWeaveError) -> TuneWeaveError {
+    error.details["write_outcome"] = json!("unconfirmed");
+    error.retryable = false;
+    error
+}
+
+// A successful write acknowledgement can leave the favorites unchanged.
+// Only repeat the read, and only when a valid snapshot disagrees.
+async fn confirm_track_subscription<F, Fut>(id: u64, subscribed: bool, mut read: F) -> Result<()>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<Value>>,
+{
+    #[derive(serde::Deserialize)]
+    struct Snapshot {
+        // Missing ids must never confirm a removal.
+        ids: Vec<u64>,
+    }
+
+    for delay_ms in [0, 800] {
+        if delay_ms != 0 {
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        }
+        let body = read().await?;
+        ensure_success_for(&body, "NetEase track subscription readback failed")?;
+        let snapshot: Snapshot = parse_body(body)?;
+        if snapshot.ids.contains(&id) == subscribed {
+            return Ok(());
+        }
+    }
+    Err(TuneWeaveError::new(
+        ErrorCode::UpstreamError,
+        "NetEase accepted the track subscription request but the favorites list did not confirm it",
+    )
+    .with_platform(Platform::Netease)
+    .with_details(json!({
+        "stage": "readback", "expected_subscribed": subscribed, "observed_subscribed": !subscribed,
+    })))
 }
 
 fn netease_track_subscription_payload(id: u64, subscribed: bool) -> Result<Value> {
@@ -28243,6 +28308,58 @@ mod tests {
             let (primary, backups) = netease_media_url_variants(input.to_owned());
             assert_eq!(primary, input);
             assert!(backups.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn track_subscription_requires_a_matching_snapshot_and_allows_read_lag() {
+        for subscribed in [true, false] {
+            let mut reads = 0;
+            confirm_track_subscription(123, subscribed, || {
+                reads += 1;
+                let ids = if (reads == 2) == subscribed {
+                    vec![123]
+                } else {
+                    vec![]
+                };
+                std::future::ready(Ok(json!({"code":200,"ids":ids})))
+            })
+            .await
+            .unwrap();
+            assert_eq!(reads, 2);
+        }
+        let err =
+            confirm_track_subscription(123, true, || async { Ok(json!({"code":200,"ids":[456]})) })
+                .await
+                .map_err(unconfirmed_track_subscription)
+                .unwrap_err();
+        assert_eq!(err.details["write_outcome"], "unconfirmed");
+        assert_eq!(err.details["observed_subscribed"], false);
+        assert!(!err.retryable);
+    }
+
+    #[tokio::test]
+    async fn track_subscription_cannot_confirm_removal_from_missing_or_failed_readback() {
+        for body in [
+            json!({"code":200}),
+            json!({"code":200,"ids":null}),
+            json!({"code":200,"ids":["bad"]}),
+            json!({"code":405,"ids":[],"message":"restricted"}),
+        ] {
+            let mut reads = 0;
+            let err = confirm_track_subscription(123, false, || {
+                reads += 1;
+                std::future::ready(Ok(body.clone()))
+            })
+            .await
+            .map_err(unconfirmed_track_subscription)
+            .unwrap_err();
+            assert_eq!(reads, 1);
+            assert_eq!(err.details["write_outcome"], "unconfirmed");
+            if body["code"] == 405 {
+                assert_eq!(err.details["upstream_code"], 405);
+            }
+            assert!(!err.retryable);
         }
     }
 

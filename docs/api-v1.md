@@ -635,6 +635,8 @@ QQ 本人自建目录内的歌单支持 `PUT /v1/playlists/{reference}/tracks/or
 
 网易云“喜欢”歌单名称使用平台资料昵称生成 `{username}喜欢的音乐`，昵称不可用时为“我喜欢的音乐”，封面保持平台歌单原值。QQ 使用“我喜欢”目录的原始名称和封面。心动队列要求 `seed` 歌曲引用，可选 `start` 和 `count`；`count` 保留网易云协议语义，不作为 TuneWeave 分页大小，返回队列不伪造 offset 或 continuation。
 
+网易云 `PUT` 和 `DELETE /v1/account/favorites/tracks/netease:{歌曲ID}` 分别用于喜欢和取消喜欢。平台接受请求后，服务回读同一账户的喜欢歌曲 ID 列表。若首次读取状态不符，等待 800 毫秒再读一次。确认状态后返回 `extensions.verified=true`。无法确认时返回 `details.write_outcome=unconfirmed` 和 `retryable=false`，调用方应先核对喜欢列表，避免重复写入。
+
 汽水喜欢列表使用账户目录中的真实集合身份和原始名称，支持当前账户读取、指定本人 UID 读取和 Uni `favorite_tracks` 导入。`PUT` / `DELETE /v1/account/favorites/tracks/soda:{id}` 在写入后完整回读核对状态；失败不报告已确认成功，也不自动重发。服务器别名和调用方凭证均可使用，会话更新通过响应头返回。分页、身份边界及待验收项见[登录与凭证](authentication.md)。
 
 `GET /v1/account/following/artists?platform=...&account=...&limit=...&offset=...` 读取所选账户关注的歌手目录，返回 `Artist[]` 和统一分页元数据。`limit` 默认 25、范围 1–100；`offset` 默认 0。可选择服务器账户，或使用 `X-TuneWeave-Credential` 调用方凭证；两者不能同时指定。此入口依赖 provider 的 `account_following_artists` 能力，不支持的平台返回 `capability_not_supported`。它只表示关注目录读取，不隐含关注写入、好友关系读取或媒体权益；写入需要单独的 `artist_subscription_write` 能力。
