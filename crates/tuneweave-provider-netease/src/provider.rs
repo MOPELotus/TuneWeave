@@ -160,6 +160,7 @@ pub struct NeteaseProvider {
     anonymous_discovery_client: NeteaseClient,
     accounts: Arc<RwLock<BTreeMap<String, NeteaseClient>>>,
     anonymous_identity: Arc<RwLock<Option<StoredAnonymousIdentity>>>,
+    anonymous_registration: Arc<tokio::sync::Mutex<()>>,
     pending_captcha_clients: Arc<RwLock<BTreeMap<String, PendingCaptchaClient>>>,
     credential_store: Option<Arc<dyn AccountCredentialStore>>,
     cloud_transfers: cloud_transfer::Transfers,
@@ -176,6 +177,7 @@ impl NeteaseProvider {
             client,
             accounts: Arc::new(RwLock::new(BTreeMap::new())),
             anonymous_identity: Arc::new(RwLock::new(anonymous_identity)),
+            anonymous_registration: Default::default(),
             pending_captcha_clients: Arc::new(RwLock::new(BTreeMap::new())),
             credential_store,
             cloud_transfers: Default::default(),
@@ -193,6 +195,7 @@ impl NeteaseProvider {
             client,
             accounts: Arc::new(RwLock::new(BTreeMap::new())),
             anonymous_identity: Arc::new(RwLock::new(anonymous_identity)),
+            anonymous_registration: Default::default(),
             pending_captcha_clients: Arc::new(RwLock::new(BTreeMap::new())),
             credential_store: None,
             cloud_transfers: Default::default(),
@@ -212,6 +215,7 @@ impl NeteaseProvider {
                 account_client,
             )]))),
             anonymous_identity: self.anonymous_identity.clone(),
+            anonymous_registration: self.anonymous_registration.clone(),
             pending_captcha_clients: Arc::new(RwLock::new(BTreeMap::new())),
             credential_store: None,
             cloud_transfers: self.cloud_transfers.clone(),
@@ -1091,6 +1095,8 @@ impl MusicProvider for NeteaseProvider {
     }
 
     async fn anonymous_session(&self, refresh: bool) -> Result<AnonymousSession> {
+        // Concurrent cold searches must recheck the cache after registration finishes.
+        let _registration = self.anonymous_registration.lock().await;
         if !refresh
             && let Some(identity) = self
                 .anonymous_identity

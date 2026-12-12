@@ -888,6 +888,8 @@ MV 播放使用 `GET /v1/videos/migu:{contentId}/stream?type=mv&resolution=auto`
 
 `GET /v1/search?platform=netease&q=晴天&type=track&variant=modern` 读取新版单曲搜索；`type=lyric` 使用新的歌词搜索，结果仍为歌曲，并在扩展字段保留命中的歌词片段。仅这两种搜索类型支持 `modern`，旧默认、`legacy` 和 `cloud` 不变。`offset` 和 `limit` 支持分页；歌词端点的原始 `more` 不是页尾标志，统一分页根据其已验证的 `totalCount` 计算。
 
+新版单曲搜索在没有登录或游客会话时，如果平台返回业务码 `400`、`data=null` 和“搜索结果空，请稍后重试”，服务会按需注册并缓存游客会话，用相同参数重试一次。并发请求复用同一游客会话。正常空页、歌词搜索、已有会话和其他错误均不触发此重试。
+
 `/v1/search/suggestions?platform=netease&client=mobile&q=周杰伦` 使用新版移动端联想，保留建议、推荐和原始卡片扩展。移动端音乐 Banner 使用官方 v3 入口；PC Banner 保留原入口。
 
 ## 网易云每日风格推荐
