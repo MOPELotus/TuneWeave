@@ -1029,7 +1029,7 @@ pub(crate) struct FavoriteIntelligenceEnvelope {
 pub(crate) struct FavoriteIntelligenceItem {
     pub id: u64,
     #[serde(rename = "songInfo")]
-    pub song_info: Song,
+    pub song_info: Option<Song>,
     pub recommended: Option<bool>,
     pub alg: Option<String>,
     #[serde(flatten)]

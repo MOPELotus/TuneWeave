@@ -5749,23 +5749,27 @@ fn map_favorite_intelligence_queue(
         .with_platform(Platform::Netease)
         .with_details(json!({ "maximum_items": 1_000 })));
     }
+    let total = response.data.len();
     let items = response
         .data
         .into_iter()
-        .map(|item| {
-            if item.id == 0 || item.id != item.song_info.id {
+        .filter_map(|item| {
+            item.song_info
+                .map(|song| (song, item.id, item.alg, item.recommended, item.extra))
+        })
+        .map(|(song, id, alg, recommended, extra)| {
+            if id == 0 || id != song.id {
                 return Err(TuneWeaveError::new(
                     ErrorCode::UpstreamError,
                     "NetEase favorite intelligence returned a conflicting track identity",
                 )
                 .with_platform(Platform::Netease)
                 .with_details(json!({
-                    "item_id": item.id,
-                    "song_id": item.song_info.id
+                    "item_id": id,
+                    "song_id": song.id
                 })));
             }
-            let algorithm = item
-                .alg
+            let algorithm = alg
                 .map(|algorithm| algorithm.trim().to_owned())
                 .filter(|algorithm| !algorithm.is_empty());
             if algorithm.as_ref().is_some_and(|algorithm| {
@@ -5777,8 +5781,7 @@ fn map_favorite_intelligence_queue(
                 )
                 .with_platform(Platform::Netease));
             }
-            let recommended = item.recommended;
-            let mut track = map_song(item.song_info, None)?;
+            let mut track = map_song(song, None)?;
             track.extensions.insert(
                 "intelligence".to_owned(),
                 json!({
@@ -5790,10 +5793,18 @@ fn map_favorite_intelligence_queue(
                 track,
                 recommended,
                 algorithm,
-                extensions: Extensions::from_iter(item.extra),
+                extensions: Extensions::from_iter(extra),
             })
         })
         .collect::<Result<Vec<_>>>()?;
+    if total > 0 && items.is_empty() {
+        return Err(TuneWeaveError::new(
+            ErrorCode::UpstreamError,
+            "NetEase favorite intelligence returned no song details",
+        )
+        .with_platform(Platform::Netease)
+        .with_details(json!({"skipped_count": total})));
+    }
     let item_count = items.len();
     Ok(FavoriteIntelligenceQueue {
         playlist,
@@ -5803,6 +5814,7 @@ fn map_favorite_intelligence_queue(
         extensions: Extensions::from([
             ("type".to_owned(), json!("fromPlayOne")),
             ("count".to_owned(), json!(count)),
+            ("skipped_count".to_owned(), json!(total - item_count)),
             ("returned_count".to_owned(), json!(item_count)),
             (
                 "response".to_owned(),
@@ -31159,6 +31171,29 @@ mod tests {
             extensions: Extensions::new(),
         };
         let seed = ResourceRef::new(Platform::Netease, "123").expect("seed track reference");
+        let map = |data: Value| {
+            map_favorite_intelligence_queue(
+                json!({"code":200, "data":data}),
+                playlist.clone(),
+                seed.clone(),
+                seed.clone(),
+                1,
+            )
+        };
+        let mixed = map(json!([
+            {"id":123,"songInfo":fixture_song_value(),"recommended":false},
+            {"id":456,"songInfo":null},
+            {"id":789},
+            {"id":123,"songInfo":fixture_song_value(),"recommended":true}
+        ]))
+        .unwrap();
+        assert_eq!(mixed.extensions["skipped_count"], 2);
+        assert_eq!(mixed.extensions["returned_count"], 2);
+        assert_eq!(mixed.items[0].recommended, Some(false));
+        assert_eq!(mixed.items[1].recommended, Some(true));
+        assert!(map(json!([])).unwrap().items.is_empty());
+        assert!(map(json!([{"id":456,"songInfo":null}])).is_err());
+        assert!(map(json!([{"id":456,"songInfo":fixture_song_value()}])).is_err());
         let queue = map_favorite_intelligence_queue(
             json!({
                 "code": 200,

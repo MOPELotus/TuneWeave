@@ -631,7 +631,7 @@ QQ 本人自建目录内的歌单支持 `PUT /v1/playlists/{reference}/tracks/or
 | `GET` | `/v1/account/favorites/tracks` | 当前账户喜欢的歌曲 |
 | `GET` | `/v1/users/{ref}/favorites/playlist` | 指定用户可见的“喜欢”歌单元数据 |
 | `GET` | `/v1/users/{ref}/favorites/tracks` | 指定用户可见的喜欢歌曲 |
-| `GET` | `/v1/account/favorites/tracks/intelligence` | 以喜欢歌单为来源生成心动模式/智能播放队列 |
+| `GET` | `/v1/account/favorites/tracks/intelligence` | 以喜欢歌单为来源生成心动模式/智能播放队列。跳过缺失歌曲详情的条目，数量见 `extensions.skipped_count`。非空队列全部缺失详情或歌曲 ID 冲突时返回错误。 |
 
 网易云“喜欢”歌单名称使用平台资料昵称生成 `{username}喜欢的音乐`，昵称不可用时为“我喜欢的音乐”，封面保持平台歌单原值。QQ 使用“我喜欢”目录的原始名称和封面。心动队列要求 `seed` 歌曲引用，可选 `start` 和 `count`；`count` 保留网易云协议语义，不作为 TuneWeave 分页大小，返回队列不伪造 offset 或 continuation。
 
