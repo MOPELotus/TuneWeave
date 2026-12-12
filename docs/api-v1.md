@@ -878,6 +878,16 @@ MV 播放使用 `GET /v1/videos/migu:{contentId}/stream?type=mv&resolution=auto`
 
 配置按需从官方接口取得，在当前 Provider 的内存中缓存并按官方期限更新，不写入临时目录或响应。请求与响应使用认证加密容器；配置和响应都限制字节数、解压大小及解析深度。官方当前省略的 Zstd 结束标记只在所有数据块完整时补齐，截断块仍返回错误。仅遇到明确的密钥版本拒绝状态时更新配置并重试一次，网络错误不会自动重发。源码中暴露的通用接口不代表调用账户具备相应业务权限。
 
+## 网易云评论和动态扩展示例
+
+以下 JSON 分别提交到 `POST /v1/extensions/netease/api`。响应保留平台业务码和原始数据结构。热评墙和动态搜索可能返回空内容，调用方应同时检查业务码和内容字段。
+
+| 用途 | JSON 请求体 |
+| --- | --- |
+| 歌曲评论默认文案 | `{"uri":"/api/comment/default/text","protocol":"weapi","data":{"threadId":"R_SO_4_386844"}}` |
+| 今日热评墙广场信息 | `{"uri":"/api/comment/hotwall/today/squareinfo/get","protocol":"weapi","data":{}}` |
+| 动态搜索 | `{"uri":"/api/event/search/list/get/v1","protocol":"weapi","data":{"keyword":"周杰伦","limit":3,"offset":0}}` |
+
 ## QQ 歌手目录筛选
 
 `GET /v1/artists/qq:{mid}/tracks?order=time` 按最新顺序读取歌曲；`order=hot` 保留原热门默认值。专辑入口 `/v1/artists/qq:{mid}/albums` 新增同样的 `order`，以及 `album_type=0`（录音室）、`1`（现场）、`11`（EP）。MV 入口 `/videos` 支持 `order=hot|time` 与 `tag_id`；先通过 `/v1/artists/qq:{mid}/videos/tags` 获取平台实际标签。标签 ID `0` 可以表示全部。
