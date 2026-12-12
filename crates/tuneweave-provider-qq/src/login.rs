@@ -2240,6 +2240,26 @@ mod tests {
     }
 
     #[test]
+    fn wechat_login_preserves_61_bit_music_id_through_storage_and_refresh() {
+        const ID: &str = "2305843009213693951";
+        for raw in [
+            r#"{"musicid":2305843009213693951,"musickey":"W_X_test"}"#,
+            r#"{"str_musicid":"2305843009213693951","musickey":"W_X_test"}"#,
+            r#"{"musicid":2305843009213693951,"str_musicid":"2305843009213693951","musickey":"W_X_test"}"#,
+        ] {
+            let credential = parse_login_credential(serde_json::from_str(raw).unwrap()).unwrap();
+            let stored = serde_json::to_vec(&credential).unwrap();
+            let restored =
+                parse_login_credential(serde_json::from_slice(&stored).unwrap()).unwrap();
+            assert_eq!(restored.music_id, (1_u64 << 61) - 1);
+            assert_eq!(restored.string_music_id(), ID);
+            let params = refresh_credential_param(&restored);
+            assert_eq!(params["str_musicid"], ID);
+            assert!(params.get("musicid").is_none());
+        }
+    }
+
+    #[test]
     fn credential_refresh_preserves_every_login_type_parameter_branch() {
         let credential = QqCredential {
             openid: "open-id".to_owned(),
