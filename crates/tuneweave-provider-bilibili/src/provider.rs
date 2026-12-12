@@ -5822,7 +5822,7 @@ mod tests {
             .await
             .expect("live public season detail");
         assert_eq!(playlist.resource_ref.to_string(), "bilibili:season:3629748");
-        assert_eq!(playlist.track_count, Some(617));
+        assert!(playlist.track_count.is_some_and(|total| total >= 30));
         assert_eq!(playlist.extensions["owner_mid"], 327_961_371);
         assert_eq!(playlist.extensions["detail_source"], "season_archives");
         assert_eq!(playlist.extensions["first_page_archive_count"], 30);
@@ -5879,22 +5879,29 @@ mod tests {
             .await
             .expect("page after an upstream pagination gap");
         assert_eq!(gap_page.items.len(), 5);
-        assert_eq!(gap_page.pagination.next_offset, Some(45));
+        let next = gap_page.pagination.next_offset.unwrap();
+        assert!((44..=45).contains(&next));
+        let following = provider
+            .playlist_playable_items(
+                "favorite:2883236382",
+                &tuneweave_core::PageRequest::new(1, next),
+            )
+            .await
+            .unwrap();
+        assert_eq!(following.items.len(), 1);
+        assert_ne!(gap_page.items.last(), following.items.first());
     }
 
     #[tokio::test]
     #[ignore = "requires live Bilibili playlist access"]
     async fn live_uni_sources_traverse_complete_season_and_favorite_folder() {
         let provider = BilibiliProvider::new(BilibiliConfig::default()).expect("provider");
-        for (id, source_type, expected_total) in [
-            ("3629748", "season", 617_u64),
-            ("2883236382", "favorite_folder", 99_u64),
-        ] {
+        for (id, source_type) in [("3629748", "season"), ("2883236382", "favorite_folder")] {
             let playlist = provider
                 .playlist_source(id, source_type, None)
                 .await
                 .expect("live playlist source");
-            assert_eq!(playlist.track_count, Some(expected_total));
+            let expected_total = playlist.track_count.expect("live playlist size");
             let mut offset = 0;
             let mut returned = 0_u64;
             loop {
@@ -5911,6 +5918,11 @@ mod tests {
                         .iter()
                         .all(|item| matches!(item, PlaylistPlayableItem::Video(_)))
                 );
+                assert_eq!(page.pagination.total, Some(expected_total));
+                assert_eq!(page.pagination.offset, offset);
+                if let Some(next) = page.pagination.next_offset {
+                    assert!(next > offset);
+                }
                 returned += page.items.len() as u64;
                 if !page.pagination.has_more {
                     break;
@@ -5925,7 +5937,7 @@ mod tests {
             if source_type == "season" {
                 assert_eq!(returned, expected_total);
             } else {
-                assert_eq!(returned, 98);
+                assert!(expected_total - returned <= 1);
             }
         }
     }

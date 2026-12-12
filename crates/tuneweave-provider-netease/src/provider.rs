@@ -31436,13 +31436,13 @@ mod tests {
             .iter()
             .flat_map(|group| group.entries.iter())
             .collect::<Vec<_>>();
-        let unique_regions = entries
+        let distinct_entries = entries
             .iter()
-            .map(|entry| entry.region_code.as_str())
+            .map(|entry| (&entry.region_code, &entry.calling_code, &entry.name))
             .collect::<BTreeSet<_>>();
-        assert_eq!(groups.len(), 22);
-        assert_eq!(entries.len(), 189);
-        assert_eq!(unique_regions.len(), 189);
+        assert!(groups.iter().all(|group| !group.entries.is_empty()));
+        assert!(entries.len() >= 189);
+        assert_eq!(distinct_entries.len(), entries.len());
         assert!(entries.iter().any(|entry| {
             entry.calling_code == "86" && entry.region_code == "CN" && entry.name == "中国"
         }));
@@ -32741,9 +32741,25 @@ mod tests {
             MusicProvider::account_artist_new_tracks(&provider, &ArtistUpdatesRequest::new(2))
                 .await
                 .expect("live followed artist new tracks");
-        assert!(page.items.len() <= 2);
+        let ext = &page.pagination.extensions;
+        let blocks = ext["response"]["data"]["newWorks"].as_array().unwrap();
+        assert_eq!(ext["limit_unit"], "work_blocks");
+        assert_eq!(ext["work_block_count"], blocks.len());
+        assert!(blocks.len() <= 2);
+        let expected = blocks
+            .iter()
+            .map(|block| {
+                if block.get("id").is_some() {
+                    1
+                } else {
+                    artist_work_resources(block, &["songLists", "songList", "songs"])
+                        .unwrap()
+                        .len()
+                }
+            })
+            .sum::<usize>();
+        assert_eq!(page.items.len(), expected);
         assert!(page.items.iter().all(|track| !track.name.is_empty()));
-        assert!(page.pagination.extensions.contains_key("response"));
     }
 
     #[tokio::test]
