@@ -12577,7 +12577,13 @@ fn collect_search_items(
     let first = responses
         .first()
         .ok_or_else(|| qq_data_error(format!("{} returned no response", spec.context)))?;
-    ensure_data_success(&first.data, spec.context)?;
+    // Batch and subrequest status have already been checked by the client.
+    // Typed search also returns {meta, body} without the redundant inner code.
+    for response in &responses {
+        if response.data.get("code").is_some() {
+            ensure_data_success(&response.data, spec.context)?;
+        }
+    }
     let total = first
         .data
         .pointer("/meta/sum")
@@ -12597,7 +12603,6 @@ fn collect_search_items(
     let mut omitted_slots = 0_u64;
     let mut selector_groups = Vec::new();
     for (index, response) in responses.iter().enumerate() {
-        ensure_data_success(&response.data, spec.context)?;
         let response_selector_groups = map_search_selector_groups(&response.data, spec.context)?;
         if !response_selector_groups.is_empty() {
             if selector_groups.is_empty() {
@@ -12733,17 +12738,22 @@ fn map_search_selector_groups(data: &Value, context: &str) -> Result<Vec<Vec<Sea
                 })?
                 .iter()
                 .enumerate()
+                // A selector without a display name cannot be offered as a filter.
+                .filter(|(_, item)| !matches!(item, Value::Object(o) if o.get("name").is_none_or(|v| v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty()))))
                 .map(|(item_index, item)| {
                     let object = item.as_object().ok_or_else(|| {
                         qq_data_error(format!(
                             "{context} response selector {group_index}:{item_index} is not an object"
                         ))
                     })?;
-                    let id = object.get("id").and_then(json_i64).ok_or_else(|| {
-                        qq_data_error(format!(
-                            "{context} response selector {group_index}:{item_index} has an invalid id"
-                        ))
-                    })?;
+                    // Zero-valued numeric selector fields can be omitted in QQ's JSON.
+                    let number = |key: &str| match object.get(key) {
+                        None => Ok(0),
+                        Some(value) => json_i64(value).ok_or_else(|| qq_data_error(format!(
+                            "{context} response selector {group_index}:{item_index} has an invalid {key}"
+                        ))),
+                    };
+                    let id = number("id")?;
                     let name = object
                         .get("name")
                         .and_then(Value::as_str)
@@ -12753,12 +12763,7 @@ fn map_search_selector_groups(data: &Value, context: &str) -> Result<Vec<Vec<Sea
                                 "{context} response selector {group_index}:{item_index} has an invalid name"
                             ))
                         })?;
-                    let selector_type =
-                        object.get("type").and_then(json_i64).ok_or_else(|| {
-                            qq_data_error(format!(
-                                "{context} response selector {group_index}:{item_index} has an invalid type"
-                            ))
-                        })?;
+                    let selector_type = number("type")?;
                     let extensions = object
                         .iter()
                         .filter(|(key, _)| !matches!(key.as_str(), "id" | "name" | "type"))
@@ -31601,19 +31606,32 @@ mod tests {
     }
 
     #[test]
-    fn missing_search_data_code_cannot_be_silently_successful() {
-        let error = map_track_search_response(
-            0,
-            10,
-            0,
-            vec![response(json!({
-                "meta": {"sum": 0},
-                "body": {"item_song": []}
-            }))],
-        )
-        .expect_err("missing data code must fail");
-        assert_eq!(error.code, ErrorCode::UpstreamError);
-        assert!(error.message.contains("missing a valid data code"));
+    fn typed_search_selector_defaults_do_not_hide_malformed_fields() {
+        let parse = |selector: Value| {
+            map_search_selector_groups(
+                &json!({"body":{"multi_extern_info":{"selectors":[[selector]]}}}),
+                "test",
+            )
+        };
+        assert!(parse(json!({"id":1})).unwrap()[0].is_empty());
+        let groups = parse(json!({"name":"默认"})).unwrap();
+        assert_eq!((groups[0][0].id, groups[0][0].selector_type), (0, 0));
+        assert!(parse(json!({"name":"默认","type":"invalid"})).is_err());
+        assert!(parse(json!({"name":"默认","id":null})).is_err());
+    }
+
+    #[test]
+    fn typed_search_allows_absent_inner_code_only_with_valid_payload() {
+        let data = json!({"meta": {"sum": 0}, "body": {"item_song": []}});
+        let map = |data| map_track_search_response(0, 10, 0, vec![response(data)]);
+        assert!(map(data.clone()).unwrap().items.is_empty());
+        assert!(map(json!({"meta":{"sum":0}})).is_err());
+        assert!(map(json!({"body":{"item_song":[]}})).is_err());
+        for code in [json!(null), json!("invalid"), json!(403)] {
+            let mut rejected = data.clone();
+            rejected["code"] = code;
+            assert_eq!(map(rejected).unwrap_err().code, ErrorCode::UpstreamError);
+        }
     }
 
     #[tokio::test]
