@@ -195,6 +195,7 @@ pub enum Capability {
     FavoriteIntelligence,
     RecommendationFeedback,
     RecommendationDislikeList,
+    RecommendationHistory,
     MusicPartner,
     CommentWrite,
     CommentsRead,

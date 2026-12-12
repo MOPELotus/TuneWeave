@@ -2,7 +2,8 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use crate::{
     CollectedPodcastFeedPage, CollectedPodcastFeedRequest, PodcastCategoryTree,
-    RecommendationDislikeList, ScrobbleRequest, ScrobbleResult,
+    RecommendationDislikeList, RecommendationHistoryDates, RecommendationHistoryRequest,
+    ScrobbleRequest, ScrobbleResult,
 };
 use async_trait::async_trait;
 
@@ -1903,6 +1904,26 @@ pub trait MusicProvider: Send + Sync {
             Capability::RecommendationStyles,
         ))
     }
+    async fn recommendation_history_dates(
+        &self,
+        _account: Option<&str>,
+    ) -> Result<RecommendationHistoryDates> {
+        Err(TuneWeaveError::unsupported(
+            self.platform(),
+            Capability::RecommendationHistory,
+        ))
+    }
+
+    async fn recommendation_history_tracks(
+        &self,
+        _request: &RecommendationHistoryRequest,
+    ) -> Result<Page<Track>> {
+        Err(TuneWeaveError::unsupported(
+            self.platform(),
+            Capability::RecommendationHistory,
+        ))
+    }
+
     async fn daily_recommended_tracks_v1(&self, _request: &PageRequest) -> Result<Page<Track>> {
         Err(TuneWeaveError::unsupported(
             self.platform(),

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "route_count": 311,
+  "route_count": 313,
   "routes": [
     {
       "method": "GET",
@@ -849,6 +849,14 @@
     {
       "method": "GET",
       "path": "/v1/recommendations/tracks"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/recommendations/tracks/history"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/recommendations/tracks/history/dates"
     },
     {
       "method": "POST",

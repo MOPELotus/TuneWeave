@@ -923,3 +923,9 @@ QQ 音响力读取：`GET /v1/extensions/qq/sound-power/{section}?account=person
 ### B站用户空间动态
 
 只读入口 `GET /v1/bilibili/users/{uid}/dynamics?account=personal` 复用已有服务端 B站账户登录态，返回 `data.items` 和 `data.authenticated=true`。必须显式指定服务器账户别名；不接受调用方凭据。当前只读取上游首页，不提供历史翻页或动态写入。支持视频、文字、图片、专栏、转发与直播推荐的已知展示字段，跳过不支持的条目类型；结果不声明覆盖全部动态。成功与失败均按敏感请求处理。
+
+### 历史每日推荐歌曲
+
+网易云历史日推可用日期使用 `GET /v1/recommendations/tracks/history/dates`，返回 `data.dates`（`YYYY-MM-DD` 字符串数组，保留平台顺序、同日期去重）。指定日期曲目使用 `GET /v1/recommendations/tracks/history?date=2026-12-01&limit=30&offset=0`，返回统一歌曲列表和分页；`date` 必须是有效日历日期，实际可用日期及账号权益由上游决定，应先从日期目录选取。`limit` 为 1–100，默认 30，整批曲目解析成功后再本地分页，保留曲目顺序和重复项；缺失结果数组与上游拒绝不会伪装为空成功。曲目扩展含 `recommendation_date`。
+
+两入口 `platform` 默认为 `netease`，使用 `account=personal` 等服务器账户，省略时选择 `default`；也可使用调用方凭据，不能与账户别名混用。不使用匿名或其他账户回退，读取前要求登录并在响应后检查原会话代际。成功和错误响应均为 `Cache-Control: no-store`。SDK 方法为 `recommendation_history_dates`、`recommendation_history_tracks`，能力为 `recommendation_history`。实现参考旧版上游 WeAPI `history/recent` 和 `history/detail` 协议；真实账号日期范围和会员权益仍待实际验收。

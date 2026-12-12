@@ -5,6 +5,8 @@ mod new_search;
 mod podcast_discovery;
 #[path = "recent_history.rs"]
 mod recent_history;
+#[path = "recommendation_history.rs"]
+mod recommendation_history;
 #[path = "recommendation_styles.rs"]
 mod recommendation_styles;
 
@@ -98,7 +100,7 @@ use tuneweave_core::{
 };
 use tuneweave_core::{
     CollectedPodcastFeedPage, CollectedPodcastFeedRequest, PodcastCategoryTree,
-    RecommendationDislikeList,
+    RecommendationDislikeList, RecommendationHistoryDates, RecommendationHistoryRequest,
 };
 use tuneweave_core::{ScrobbleRequest, ScrobbleResult};
 use url::Url;
@@ -726,6 +728,7 @@ impl MusicProvider for NeteaseProvider {
             Capability::PodcastCategoryTree,
             Capability::CollectedPodcastFeed,
             Capability::RecommendationDislikeList,
+            Capability::RecommendationHistory,
             Capability::PodcastCategoryRecommendations,
             Capability::PodcastList,
             Capability::PodcastCharts,
@@ -1396,6 +1399,20 @@ impl MusicProvider for NeteaseProvider {
         request: &CollectedPodcastFeedRequest,
     ) -> Result<CollectedPodcastFeedPage> {
         self.read_collected_podcast_feed(request).await
+    }
+
+    async fn recommendation_history_dates(
+        &self,
+        account: Option<&str>,
+    ) -> Result<RecommendationHistoryDates> {
+        self.read_recommendation_history_dates(account).await
+    }
+
+    async fn recommendation_history_tracks(
+        &self,
+        request: &RecommendationHistoryRequest,
+    ) -> Result<Page<Track>> {
+        self.read_recommendation_history_tracks(request).await
     }
 
     async fn recommendation_dislikes(

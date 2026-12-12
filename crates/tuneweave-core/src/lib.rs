@@ -17,6 +17,7 @@ pub use model::SoundPowerQuery;
 pub use model::{
     CollectedPodcastFeedItem, CollectedPodcastFeedPage, CollectedPodcastFeedRequest,
     PodcastCategoryBranch, PodcastCategoryTree, PodcastSubcategory, RecommendationDislikeList,
+    RecommendationHistoryDates, RecommendationHistoryRequest,
 };
 mod resolver;
 mod scrobble;

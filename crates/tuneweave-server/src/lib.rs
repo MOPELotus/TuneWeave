@@ -9,6 +9,7 @@ mod netease_podcast_catalog;
 mod playlist_catalog;
 mod playlist_submissions;
 mod purchases;
+mod recommendation_history;
 mod recommendation_styles;
 mod sound_power;
 use album_collections::{
@@ -912,6 +913,14 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/radio/stations/{reference}", get(radio_station))
         .route("/podcasts/categories", get(podcast_categories))
+        .route(
+            "/recommendations/tracks/history/dates",
+            get(recommendation_history::dates),
+        )
+        .route(
+            "/recommendations/tracks/history",
+            get(recommendation_history::tracks),
+        )
         .route(
             "/podcasts/category-tree",
             get(netease_podcast_catalog::category_tree),
@@ -19844,6 +19853,7 @@ mod tests {
     mod migu_videos;
     mod netease_podcast_catalog;
     mod password_challenges;
+    mod recommendation_history;
     mod session_rotation;
     mod soda_account_artist;
     mod soda_account_artist_detail;
@@ -21150,6 +21160,50 @@ mod tests {
                         name: "全部".to_owned(),
                     }],
                 }],
+            })
+        }
+
+        async fn recommendation_history_dates(
+            &self,
+            account: Option<&str>,
+        ) -> tuneweave_core::Result<tuneweave_core::RecommendationHistoryDates> {
+            let date = match account {
+                Some("listener") => "2026-12-01",
+                Some("default") => "2026-12-02",
+                _ => {
+                    return Err(TuneWeaveError::new(
+                        ErrorCode::AuthenticationRequired,
+                        "login required",
+                    ));
+                }
+            };
+            Ok(tuneweave_core::RecommendationHistoryDates {
+                dates: vec![date.into()],
+            })
+        }
+
+        async fn recommendation_history_tracks(
+            &self,
+            request: &tuneweave_core::RecommendationHistoryRequest,
+        ) -> tuneweave_core::Result<Page<Track>> {
+            request.validate()?;
+            let mut track = Track::new(
+                ResourceRef::new(Platform::Netease, "7").unwrap(),
+                request.date.clone(),
+            );
+            track
+                .extensions
+                .insert("account".into(), json!(request.account));
+            Ok(Page {
+                items: vec![track],
+                pagination: PageMeta {
+                    limit: request.limit,
+                    offset: request.offset,
+                    total: Some(1),
+                    next_offset: None,
+                    has_more: false,
+                    extensions: Extensions::new(),
+                },
             })
         }
 

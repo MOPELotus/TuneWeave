@@ -2555,6 +2555,61 @@ pub struct RecommendationDislikeResult {
     pub extensions: Extensions,
 }
 
+/// Account-visible dates for archived daily track recommendations.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RecommendationHistoryDates {
+    pub dates: Vec<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RecommendationHistoryRequest {
+    pub date: String,
+    pub account: Option<String>,
+    pub limit: u32,
+    pub offset: u32,
+}
+
+impl RecommendationHistoryRequest {
+    pub fn validate(&self) -> crate::Result<()> {
+        Self::validate_date(&self.date)?;
+        if !(1..=100).contains(&self.limit) || self.offset.checked_add(self.limit).is_none() {
+            return Err(crate::TuneWeaveError::invalid_request(
+                "Historical recommendations require limit 1 to 100 and a valid offset",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn validate_date(date: &str) -> crate::Result<()> {
+        let bytes = date.as_bytes();
+        let valid_shape = bytes.len() == 10
+            && bytes[4] == b'-'
+            && bytes[7] == b'-'
+            && bytes
+                .iter()
+                .enumerate()
+                .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit());
+        if valid_shape {
+            let year: u32 = date[..4].parse().unwrap_or(0);
+            let month: u32 = date[5..7].parse().unwrap_or(0);
+            let day: u32 = date[8..].parse().unwrap_or(0);
+            let days = match month {
+                4 | 6 | 9 | 11 => 30,
+                2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+                2 => 28,
+                1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+                _ => 0,
+            };
+            if year > 0 && day > 0 && day <= days {
+                return Ok(());
+            }
+        }
+        Err(crate::TuneWeaveError::invalid_request(
+            "date must be a valid YYYY-MM-DD calendar date",
+        ))
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RecommendationDislikeList {
     pub song_ids: Vec<String>,
