@@ -33,7 +33,7 @@ impl KuwoProvider {
         let skip = query.offset % size;
         let budget = (skip + query.limit).div_ceil(size);
         let mut items = Vec::with_capacity(query.limit as usize);
-        let mut seen = BTreeSet::new();
+        let mut seen_pages = BTreeSet::new();
         let mut total = None;
         let mut fetched = 0;
         for index in 0..budget {
@@ -48,18 +48,20 @@ impl KuwoProvider {
             }
             total = Some(page.total);
             fetched += 1;
-            for item in &page.items {
-                let id = match item {
-                    SearchItem::Album(item) => &item.id,
-                    SearchItem::Artist(item) => &item.id,
-                    SearchItem::Playlist(item) => &item.id,
+            // Catalogue offsets count ranks, including repeated entries. Only
+            // reject a repeated page, which indicates pagination made no progress.
+            let ids: Vec<_> = page
+                .items
+                .iter()
+                .map(|item| match item {
+                    SearchItem::Album(item) => item.id.clone(),
+                    SearchItem::Artist(item) => item.id.clone(),
+                    SearchItem::Playlist(item) => item.id.clone(),
                     _ => unreachable!("typed catalogue parser"),
-                };
-                if !seen.insert(id.clone()) {
-                    return Err(kuwo_upstream_error(
-                        "Kuwo catalogue repeated a result identity",
-                    ));
-                }
+                })
+                .collect();
+            if !ids.is_empty() && !seen_pages.insert(ids) {
+                return Err(kuwo_upstream_error("Kuwo catalogue repeated a result page"));
             }
             let consumed = u64::from(first + index) * u64::from(size);
             let take = query.limit as usize - items.len();

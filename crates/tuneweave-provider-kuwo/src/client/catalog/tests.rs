@@ -421,25 +421,28 @@ async fn windows_verify_end_empty_total_drift_and_repeated_ids() {
             _ => second["data"]["list"][0] = first["data"]["list"][29].clone(),
         }
         let mut fixture = setup(vec![home(), json_response(&first), json_response(&second)]).await;
-        assert!(
-            fixture
-                .provider
-                .search_catalog(&query(kind, 40, 0))
-                .await
-                .is_err()
-        );
+        let result = fixture.provider.search_catalog(&query(kind, 40, 0)).await;
+        if failure == 2 {
+            let page = result.unwrap();
+            assert_eq!(page.items.len(), 40);
+            assert_eq!(page.items[29], page.items[30]);
+            assert_eq!(page.pagination.next_offset, Some(40));
+        } else {
+            assert!(result.is_err());
+        }
         requests(&mut fixture, 3).await;
     }
     let mut duplicate = body(kind, 1, 2);
     duplicate["data"]["list"][1] = duplicate["data"]["list"][0].clone();
     let mut fixture = setup(vec![home(), json_response(&duplicate)]).await;
-    assert!(
-        fixture
-            .provider
-            .search_catalog(&query(kind, 1, 0))
-            .await
-            .is_err()
-    );
+    let page = fixture
+        .provider
+        .search_catalog(&query(kind, 2, 0))
+        .await
+        .unwrap();
+    assert_eq!(page.items.len(), 2);
+    assert_eq!(page.items[0], page.items[1]);
+    assert_eq!(page.pagination.next_offset, None);
     requests(&mut fixture, 2).await;
 }
 
