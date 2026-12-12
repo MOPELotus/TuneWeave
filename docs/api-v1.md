@@ -482,7 +482,9 @@ GET /v1/tracks/{ref}/stream?quality=lossless&playback_platform=qq&fallback=true&
 
 歌曲播放默认同时启用解锁阶段。对网易云音乐歌曲，服务端先尝试原始音源；原始 URL 缺失、只有试听片段或权益不足时，再按首选平台、手动回退平台和公开音源顺序匹配。默认公开音源顺序为 QQ 音乐、酷狗、酷我、咪咕、汽水。`unblock=false` 才会关闭该附加阶段；`fallback=false` 不会关闭默认解锁，这是两个独立控制项。`source` 可以把某个公开音源提升到解锁阶段首位，但不会改变歌曲的原始引用。
 
-网易云歌曲的 JSON 响应以平台原始地址为 `url`。对标准的 `m数字.music.126.net` 地址，如果原址是 HTTP，先提供同主机 HTTPS 备选，再提供旧 `m数字c.music.126.net` HTTPS 备选；原址是 HTTPS 时仅添加旧兼容主机。备选保留原签名路径和查询，不保证每个 CDN 均可完整读取。播放的备选在 `backup_urls`，下载的备选在 `extensions.backup_urls`（包含由播放回退构造的下载结果）。原生调用方可按顺序尝试；浏览器可选择可用 HTTPS 地址。网易云歌曲的单地址重定向在存在同址 HTTPS 备选时使用它，并继续发送 `Referrer-Policy: no-referrer`。服务端不会接受调用方注入的媒体 URL、代理或请求头。
+只验证网易云原始音源时，可请求 `GET /v1/tracks/netease:186016/stream?fallback=false&unblock=false`，不指定其他播放平台。成功时核对 `resolved_platform` 和 `resolved_track`，通过 `attempts` 查看实际尝试过的音源。试听字段 `trial` 描述最终选中的音源。
+
+命中网易云音源时，JSON 响应以平台原始地址为 `url`。对标准的 `m数字.music.126.net` 地址，如果原址是 HTTP，先提供同主机 HTTPS 备选，再提供旧 `m数字c.music.126.net` HTTPS 备选；原址是 HTTPS 时仅添加旧兼容主机。备选保留原签名路径和查询，不保证每个 CDN 均可完整读取。播放的备选在 `backup_urls`，下载的备选在 `extensions.backup_urls`（包含由播放回退构造的下载结果）。原生调用方可按顺序尝试；浏览器可选择可用 HTTPS 地址。网易云歌曲的单地址重定向在存在同址 HTTPS 备选时使用它，并继续发送 `Referrer-Policy: no-referrer`。服务端不会接受调用方注入的媒体 URL、代理或请求头。
 
 歌曲下载端点接受相同的 `playback_platform`、`fallback`、`fallback_platforms`、`unblock` 和 `source` 控制项。服务端优先使用原平台提供的完整下载 URL；原生下载不可用时复用统一播放解析链，并将实际来源、匹配结果和尝试记录写入下载响应。显式指定其他 `source` 时直接解析该公开音源；仅取得试听片段时不会将其作为完整下载返回。
 
