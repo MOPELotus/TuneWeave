@@ -2537,7 +2537,8 @@ fn anonymous_username(device_id: &str) -> String {
         .enumerate()
         .map(|(index, byte)| byte ^ XOR_KEY[index % XOR_KEY.len()])
         .collect::<Vec<_>>();
-    let digest = BASE64.encode(Md5::digest(&xored));
+    // Only the inner digest uses the URL-safe alphabet, with padding.
+    let digest = base64::engine::general_purpose::URL_SAFE.encode(Md5::digest(&xored));
     BASE64.encode(format!("{device_id} {digest}"))
 }
 
@@ -2696,6 +2697,11 @@ mod tests {
         assert_eq!(
             anonymous_username(device_id),
             "MDEyMzQ1Njc4OUFCQ0RFRjAxMjM0NTY3ODlBQkNERUYwMTIzNDU2Nzg5QUJDREVGMDEyMyBYa2pIc2o5dnlXcTVRNDdCdXYyVWNnPT0="
+        );
+        let device_id = "0".repeat(52);
+        assert_eq!(
+            BASE64.decode(anonymous_username(&device_id)).unwrap(),
+            format!("{device_id} n38B6--x1JyE8DL_mQ-Z3Q==").as_bytes()
         );
         for _ in 0..16 {
             let generated = generate_anonymous_device_id();
@@ -3331,22 +3337,15 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires live NetEase access"]
-    async fn live_anonymous_registration_preserves_success_or_the_current_business_boundary() {
+    async fn live_anonymous_registration_issues_only_a_guest_cookie() {
         let client = NeteaseClient::new(NeteaseConfig::default()).expect("build client");
-        match client.register_anonymous().await {
-            Ok(registration) => {
-                assert_eq!(response_code(&registration.body), Some(200));
-                assert_eq!(registration.device_id.len(), 52);
-                assert!(has_anonymous_cookie(Some(registration.session_cookie())));
-                assert!(!has_authenticated_cookie(Some(
-                    registration.session_cookie()
-                )));
-            }
-            Err(error) => {
-                assert_eq!(error.code, ErrorCode::UpstreamError);
-                assert_eq!(error.details["code"], 400);
-            }
-        }
+        let registration = client.register_anonymous().await.expect("register guest");
+        assert_eq!(response_code(&registration.body), Some(200));
+        assert_eq!(registration.device_id.len(), 52);
+        assert!(has_anonymous_cookie(Some(registration.session_cookie())));
+        assert!(!has_authenticated_cookie(Some(
+            registration.session_cookie()
+        )));
     }
 
     #[test]

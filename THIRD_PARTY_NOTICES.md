@@ -17,6 +17,9 @@ future ports can be audited precisely.
 - Additional reviewed commit: `d89fc6033b9b7e98658195f1e1df2e5ce055343c`
   (protocol evidence for the recommendation dislike list, podcast category tree,
   and collected podcast activity feed).
+- Additional reviewed proposal: [PR #317](https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced/pull/317)
+  at `264d201957a18a67a72ec6bb8d119f7f5ec7162f` (padded URL-safe encoding
+  of the anonymous registration digest, independently verified).
 - License: MIT
 - Used for: NetEase Cloud Music request protocols, endpoint behavior, response
   normalization, and authentication flow research.
