@@ -250,8 +250,9 @@ impl NeteaseProvider {
         country_code: &str,
         backend: AuthChallengeBackend,
     ) -> Result<()> {
-        let client = self.client.clone();
-        let client = self.client_with_anonymous_identity(client).await?;
+        // SMS does not require guest registration. Reuse an existing guest identity,
+        // but never attach an account cookie or let a registration error block sending.
+        let client = self.client_with_cached_anonymous_identity(self.client.without_cookie())?;
         client
             .send_phone_captcha_with_backend(phone, country_code, backend)
             .await?;
@@ -387,29 +388,6 @@ impl NeteaseProvider {
             .map_err(|_| account_store_error())?
             .remove(&captcha_client_key(phone, country_code));
         Ok(())
-    }
-
-    async fn client_with_anonymous_identity(&self, client: NeteaseClient) -> Result<NeteaseClient> {
-        let identity = self
-            .anonymous_identity
-            .read()
-            .map_err(|_| account_store_error())?
-            .clone();
-        let identity = match identity {
-            Some(identity) => identity,
-            None => {
-                let registration = client.register_anonymous().await?;
-                let identity = StoredAnonymousIdentity {
-                    device_id: registration.device_id.clone(),
-                    cookie: registration.session_cookie().to_owned(),
-                };
-                self.install_anonymous_identity(identity.clone())?;
-                identity
-            }
-        };
-        Ok(client
-            .with_cookie(identity.cookie)
-            .with_device_id(identity.device_id))
     }
 
     fn client_with_cached_anonymous_identity(
@@ -17565,6 +17543,42 @@ mod tests {
             assert!(!format!("{error:?}").contains("secret-echo"));
             server.join().unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn captcha_without_guest_sends_once_without_registration_or_account_cookie() {
+        use std::io::{Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0; 16384];
+            let size = stream.read(&mut buf).unwrap();
+            let request = String::from_utf8_lossy(&buf[..size]).to_ascii_lowercase();
+            assert!(request.starts_with("post /weapi/sms/captcha/sent"));
+            assert!(!request.contains("music_u="));
+            assert!(!request.contains("test-account-secret"));
+            let body = r#"{"code":200,"data":true}"#;
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+        });
+        let provider = NeteaseProvider::new(NeteaseConfig {
+            base_url: format!("http://{address}"),
+            web_base_url: format!("http://{address}"),
+            cookie: Some("MUSIC_U=test-account-secret".to_owned()),
+            ..NeteaseConfig::default()
+        })
+        .unwrap();
+        provider.send_phone_captcha("000", "86").await.unwrap();
+        server.join().unwrap();
+        assert!(
+            provider
+                .captcha_client("000", "86")
+                .unwrap()
+                .configured_cookie()
+                .is_none()
+        );
+        assert!(provider.anonymous_identity.read().unwrap().is_none());
     }
 
     #[tokio::test]

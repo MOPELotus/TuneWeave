@@ -278,6 +278,8 @@ Content-Type: application/json
 
 Rust 调用方使用 `MusicProvider::begin_auth_challenge(&request, mode)` 保存返回的 `ProviderAuthChallenge`，再调用 `complete_auth_challenge(&challenge, code)`。收据只保存在内存中，包含原始请求和平台内部事务句柄，不是登录凭证；不要记录或序列化它。现有无状态平台通过默认适配保留原有行为，有状态平台自行校验收据绑定、有效期及一次消费。
 
+网易云登录短信支持 `standard` 和 `middle`。已有游客身份时复用该身份，否则直接请求短信，不预先注册游客或携带已登录账户的 Cookie。发送成功后，验证及登录复用发送时的客户端，不自动重发或切换后端。
+
 咪咕短信使用同一入口，设置 `platform: "migu"`，只支持 `backend: "standard"` 和中国大陆 11 位手机号；国家码可省略或为 `86` / `+86`。支持 `server` / `client` / `both`，事务有效期为 5 分钟，同号码从创建开始至少间隔 60 秒才能再次发起；发送失败或结果不确定也保留该冷却，不自动重发。每个事务最多提交 5 次验证码，支持 4 位或 6 位数字，明确错误验证码会返回 `remaining_attempts`。会话交换失败、超时或尚未支持的附加验证会消费当前事务，避免重放；只在取得音乐会话并核验同一 UID 后保存或返回凭证。服务器别名在期间被重新登录或注销时，原短信事务不能覆盖它。
 
 咪咕临时 passport Cookie 只在该事务内存中保留，按响应轮换及删除，不交付给调用方、不写入账户文件。短信和人工图形验证流程已通过离线测试，真实短信与账户仍待验收；滑动及二次验证的后续步骤尚未接入。Rust 必须使用收据方法，旧的无句柄 `start_auth_challenge` / `verify_auth_challenge` 不支持咪咕，以免两个同号码事务混用状态。
