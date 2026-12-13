@@ -247,3 +247,35 @@ fn charts_reject_partial_catalogues_wrong_shapes_and_duplicate_fields() {
         assert!(!e.message.contains("untrusted"));
     }
 }
+
+#[test]
+fn mobile_featured_charts_merge_by_id_without_displacing_original_groups() {
+    let mut v = catalogue();
+    let groups = v["data"]["contents"].as_array_mut().unwrap();
+    groups.insert(
+        0,
+        json!({"view":"ZJ-RANK-MUSIC","style":"精选榜单","contents":[
+            {"rankId":"20","rankName":"国风热歌榜"},
+            {"rankId":"30","rankName":"飙升榜","view":"ZJ-Song-Scroll"}
+        ]}),
+    );
+    groups.push(json!({"view":"ZJ-RANK-MUSIC","style":"精选榜单","contents":[
+        {"rankId":"30","rankName":"飙升榜","imageUrl":"https://d.musicapp.migu.cn/data/oss/column/other.webp"},
+        {"rankId":"10","rankName":"全网热歌榜"},
+        {"rankId":"31","rankName":"港台榜"}
+    ]}));
+    let result = parse_catalogue(&bytes(&v), ChartCatalogView::Summary).unwrap();
+    assert_eq!(result.groups.len(), 3);
+    assert_eq!(result.groups[1].charts[0].previews.len(), 3);
+    assert_eq!(result.groups[2].code.as_deref(), Some(FEATURED));
+    assert_eq!(
+        result.groups[2]
+            .charts
+            .iter()
+            .map(|c| c.id.as_deref().unwrap())
+            .collect::<Vec<_>>(),
+        ["30", "31"]
+    );
+    v["data"]["contents"][3]["contents"][0]["rankName"] = json!("另一榜单");
+    assert!(parse_catalogue(&bytes(&v), ChartCatalogView::Summary).is_err());
+}

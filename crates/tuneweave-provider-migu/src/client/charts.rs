@@ -1,4 +1,4 @@
-//! Official PC charts; catalogue metadata never grants account playback rights.
+//! Official mobile and PC charts; catalogue metadata never grants account playback rights.
 use super::*;
 use std::collections::BTreeSet;
 use tuneweave_core::{
@@ -7,7 +7,9 @@ use tuneweave_core::{
 
 mod period;
 
-pub(crate) const INDEX_PATH: &str = "/pc/bmw/rank/rank-index/v1.0";
+pub(crate) const INDEX_PATH: &str = "/bmw/rank/rank-index/v2.0";
+pub(crate) const PC_INDEX_PATH: &str = "/pc/bmw/rank/rank-index/v1.0";
+const FEATURED: &str = "ZJ-RANK-MUSIC";
 pub(crate) const TRACKS_PATH: &str = "/pc/bmw/rank/rank-info/v1.0";
 const MAX_RESPONSE: u64 = 2 * 1024 * 1024;
 const MAX_TRACKS: usize = 1000;
@@ -200,18 +202,24 @@ fn parse_catalogue(bytes: &[u8], view: ChartCatalogView) -> Result<ChartCatalog>
             envelope.message.text(),
         ));
     }
-    let data = envelope.data.ok_or_else(invalid)?;
+    let mut data = envelope.data.ok_or_else(invalid)?;
     // The official index API has no paging arguments; reject an unsupported continuation.
     if data.header.next_page_no != 1 || data.header.next_page_no2 != 1 || data.contents.len() > 32 {
         return Err(invalid());
     }
     let version = text(&data.header.data_version, 64, false)?;
     let mut group_ids = BTreeSet::new();
-    let mut chart_ids = BTreeSet::new();
-    let mut groups = Vec::new();
+    let mut chart_names = BTreeMap::new();
+    let mut groups: Vec<ChartGroup> = Vec::new();
+    // Mobile serves multiple layouts of the same featured section. Keep the
+    // original groups (and their previews) ahead of all featured placements.
+    data.contents.sort_by_key(|g| g.view == FEATURED);
     for group in data.contents {
-        if !matches!(group.view.as_str(), "ZJ-RANK-SPECIAL" | "ZJ-RANK-NORMAL")
-            || !group_ids.insert(group.view.clone())
+        let featured = group.view == FEATURED;
+        if !matches!(
+            group.view.as_str(),
+            "ZJ-RANK-SPECIAL" | "ZJ-RANK-NORMAL" | FEATURED
+        ) || (!featured && !group_ids.insert(group.view.clone()))
             || group.contents.len() > 256
         {
             return Err(invalid());
@@ -219,7 +227,6 @@ fn parse_catalogue(bytes: &[u8], view: ChartCatalogView) -> Result<ChartCatalog>
         let mut charts = Vec::new();
         for item in group.contents {
             if !valid_id(&item.rank_id)
-                || !chart_ids.insert(item.rank_id.clone())
                 || item.view.as_deref().is_some_and(|s| s != "ZJ-Song-Scroll")
                 || item.contents.len() > 100
             {
@@ -231,6 +238,15 @@ fn parse_catalogue(bytes: &[u8], view: ChartCatalogView) -> Result<ChartCatalog>
                 bind_row(&mut seen, &item)?;
                 previews.push(row(item, index)?.1);
             }
+            let chart_name = name(&item.rank_name)?;
+            let cover_url = image(item.image_url.as_deref())?;
+            if let Some(existing) = chart_names.get(&item.rank_id) {
+                if featured && existing == &chart_name {
+                    continue;
+                }
+                return Err(invalid());
+            }
+            chart_names.insert(item.rank_id.clone(), chart_name.clone());
             charts.push(Chart {
                 resource_ref: Some(
                     ResourceRef::new(Platform::Migu, format!("chart:{}", item.rank_id))
@@ -238,9 +254,9 @@ fn parse_catalogue(bytes: &[u8], view: ChartCatalogView) -> Result<ChartCatalog>
                 ),
                 platform: Platform::Migu,
                 id: Some(item.rank_id),
-                name: name(&item.rank_name)?,
+                name: chart_name,
                 description: String::new(),
-                cover_url: image(item.image_url.as_deref())?,
+                cover_url,
                 update_frequency: None,
                 updated_at_ms: None,
                 track_count: None,
@@ -253,9 +269,25 @@ fn parse_catalogue(bytes: &[u8], view: ChartCatalogView) -> Result<ChartCatalog>
                 extensions: Extensions::new(),
             });
         }
+        let group_name = name(&group.style)?;
+        if featured {
+            if let Some(existing) = groups
+                .last_mut()
+                .filter(|g| g.code.as_deref() == Some(FEATURED))
+            {
+                if existing.name != group_name || existing.charts.len() + charts.len() > 256 {
+                    return Err(invalid());
+                }
+                existing.charts.extend(charts);
+                continue;
+            }
+            if charts.is_empty() {
+                continue;
+            }
+        }
         groups.push(ChartGroup {
             code: Some(group.view.clone()),
-            name: name(&group.style)?,
+            name: group_name,
             display_type: Some(group.view),
             target_url: None,
             charts,
@@ -267,7 +299,7 @@ fn parse_catalogue(bytes: &[u8], view: ChartCatalogView) -> Result<ChartCatalog>
         view,
         groups,
         extensions: Extensions::from([
-            ("backend".into(), json!("official_pc_rank_index")),
+            ("backend".into(), json!("official_mobile_rank_index")),
             ("source_data_version".into(), json!(version)),
             ("period_scope".into(), json!("current")),
         ]),
@@ -385,12 +417,11 @@ fn parse_tracks(bytes: &[u8], id: &str, include_tags: bool) -> Result<ChartTrack
 }
 
 impl MiguClient {
-    async fn chart_bytes(&self, id: Option<&str>, period: &ChartPeriod) -> Result<Vec<u8>> {
-        let path = if id.is_some() {
-            TRACKS_PATH
-        } else {
-            INDEX_PATH
-        };
+    async fn chart_bytes(
+        &self,
+        path: &'static str,
+        track_query: Option<(&str, &ChartPeriod)>,
+    ) -> Result<Vec<u8>> {
         let started = Instant::now();
         let mut status = None;
         let result = async {
@@ -401,12 +432,19 @@ impl MiguClient {
                 .header(ACCEPT, "application/json")
                 .header("referer", "https://music.migu.cn/")
                 .header("origin", "https://music.migu.cn");
-            if let Some(id) = id {
+            if let Some((id, period)) = track_query {
                 let (kind, date) = period::query(period)?;
                 request = request.query(&[("rankId", id), ("rankType", kind), ("period", &date)]);
             }
             let response = request.send().await.map_err(migu_network_error)?;
             status = Some(response.status());
+            if path == INDEX_PATH
+                && matches!(response.status(), StatusCode::NOT_FOUND | StatusCode::GONE)
+            {
+                return Err(
+                    migu_http_error(response.status()).with_details(json!({"index_removed":true}))
+                );
+            }
             if response.status().is_success()
                 && !response
                     .headers()
@@ -431,7 +469,39 @@ impl MiguClient {
         result
     }
     pub(crate) async fn chart_catalogue(&self, view: ChartCatalogView) -> Result<ChartCatalog> {
-        parse_catalogue(&self.chart_bytes(None, &ChartPeriod::Current).await?, view)
+        let primary = match self.chart_bytes(INDEX_PATH, None).await {
+            Ok(bytes) => parse_catalogue(&bytes, view),
+            Err(error)
+                if error.code != ErrorCode::RateLimited
+                    && (error.retryable || error.details["index_removed"] == true) =>
+            {
+                Err(error)
+            }
+            Err(error) => return Err(error),
+        };
+        let error = match primary {
+            Ok(catalogue) => return Ok(catalogue),
+            Err(error) if error.details.get("platform_code").is_some() => return Err(error),
+            Err(error) => error,
+        };
+        // Only the public catalogue has a PC equivalent. Never retry a chart
+        // detail, a rate limit or a platform denial through another endpoint.
+        let fallback = self
+            .chart_bytes(PC_INDEX_PATH, None)
+            .await
+            .and_then(|bytes| parse_catalogue(&bytes, view));
+        match fallback {
+            Ok(mut catalogue) => {
+                catalogue
+                    .extensions
+                    .insert("backend".into(), json!("official_pc_rank_index"));
+                Ok(catalogue)
+            }
+            Err(mut fallback_error) => {
+                fallback_error.details["mobile_index_error"] = json!(error.message);
+                Err(fallback_error)
+            }
+        }
     }
     pub(crate) async fn complete_chart_tracks(
         &self,
@@ -439,7 +509,12 @@ impl MiguClient {
         tags: bool,
         period: &ChartPeriod,
     ) -> Result<ChartTracks> {
-        parse_period_tracks(&self.chart_bytes(Some(id), period).await?, id, tags, period)
+        parse_period_tracks(
+            &self.chart_bytes(TRACKS_PATH, Some((id, period))).await?,
+            id,
+            tags,
+            period,
+        )
     }
 }
 

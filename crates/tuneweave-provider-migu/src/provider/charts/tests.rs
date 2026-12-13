@@ -360,3 +360,34 @@ async fn live_migu_charts_all_groups_windows_and_track_detail_identity() {
         ErrorCode::ResourceNotFound
     );
 }
+
+#[tokio::test]
+async fn chart_catalogue_falls_back_to_pc_only_for_unavailable_or_malformed_mobile_index() {
+    for first in [
+        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            .to_string(),
+        response(json!({"code":"000000","data":null})),
+    ] {
+        let (p, requests) = server(vec![first, response(catalogue())]).await;
+        let catalog = p.chart_catalog(&cat()).await.unwrap();
+        assert_eq!(catalog.extensions["backend"], "official_pc_rank_index");
+        assert_eq!(catalog.groups.len(), 2);
+        let requests = requests.await.unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].starts_with(&format!("GET {} ", charts::INDEX_PATH)));
+        assert!(requests[1].starts_with(&format!("GET {} ", charts::PC_INDEX_PATH)));
+        assert!(!requests[1].to_lowercase().contains("cookie:"));
+    }
+    for first in [
+        "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            .to_string(),
+        "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+        response(json!({"code":"999999","message":"rejected"})),
+    ] {
+        let (p, requests) = server(vec![first]).await;
+        let err = p.chart_catalog(&cat()).await.unwrap_err();
+        assert!(err.details.get("mobile_index_error").is_none());
+        assert_eq!(requests.await.unwrap().len(), 1);
+    }
+}

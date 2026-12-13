@@ -44,6 +44,8 @@ future ports can be audited precisely.
   endpoint facts; independently validated against official services).
 - Additional reviewed commit: `c046788dd1f11daacc74da487cbbf1bcd8ac6f33`
   (playlist write type mapping and complete-order request behavior).
+- Additional reviewed PR: [#314](https://github.com/L-1124/QQMusicApi/pull/314)
+  (empty collection response samples).
 - License: GNU General Public License v3.0 or later
 - Used for: QQ Music CGI request, authentication, catalog, playlist, lyric,
   media MID, file naming, VKey, and CDN behavior research.
@@ -64,6 +66,8 @@ independent implementation of observed request and response behavior.
 
 - Source: https://github.com/Domdkw/miguMusic-api-enhanced
 - Reviewed commit: `fbb0121d0c23088c74d63bc95a005c6fada413c1`
+- Additional reviewed commit: `931e874149bdb38a266bd45035a716206cb8cbf9`
+  (mobile chart catalogue endpoint, verified against the official service).
 - License: Apache License 2.0
 - Used for: Migu catalog, login, PACM token, resource identity, entitlement,
   and media URL behavior research.

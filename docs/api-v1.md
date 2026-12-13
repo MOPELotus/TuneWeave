@@ -348,7 +348,7 @@ FM 详情使用 `GET /v1/radio/stations/kuwo:fm:{channel_id}`。引用与普通�
 
 单期详情使用 `GET /v1/episodes/kuwo:episode:{music_id}`，核实主播标记、原生内容类型及所属专辑后，在 `audio.ref` 返回普通歌曲引用 `kuwo:{music_id}`。专辑简介不会冒充本期简介，音频引用本身也不代表已获播放授权。`GET /v1/episodes/kuwo:episode:{music_id}/stream` 以及 Uni 的 `kind=podcast_episode` 导入、播放解析复用公共媒体流程，每次播放重新向平台请求授权，不在 Uni 快照中存储临时音频 URL。SDK 可调用 `KuwoClient::podcast_episode` 和 `podcast_episode_stream`；详情总预算 45 秒，SDK 详情与播放授权合计 60 秒。当前仅匿名普通 MP3 授权，显式账户及特殊音效不在该入口支持范围；真实账户和实际音频播放仍待最终验收。
 
-咪咕榜单目录使用 `GET /v1/charts?platform=migu&view=summary`；三个 `view` 均保留官网完整分组，包括国风热歌榜等返回条目。引用形如 `migu:chart:27553319`。预览分别保留名次、歌曲引用及已提供的排名变化，不推算历史排名；目录响应版本 `source_data_version` 不当作榜单更新时间或不可变快照，也不从预览数量推断歌曲总数。
+咪咕榜单目录使用 `GET /v1/charts?platform=migu&view=summary`。三个 `view` 均优先读取官方移动端 v2 目录。重复的“精选榜单”分组合并展示，按榜单 ID 去重，已有特色榜和尖叫榜保留原分组、顺序及歌曲预览。移动端目录暂时不可用、已移除或返回无法解析的 JSON 时，可回退到 PC v1 目录。限流和明确拒绝不会触发回退。实际来源见 `extensions.backend`（`official_mobile_rank_index` 或 `official_pc_rank_index`）。引用形如 `migu:chart:27553319`。预览分别保留名次、歌曲引用及已提供的排名变化，不推算历史排名；目录响应版本 `source_data_version` 不当作榜单更新时间或不可变快照，也不从预览数量推断歌曲总数。
 
 `GET /v1/charts/migu:chart:27553319/tracks?offset=18&limit=4` 读取咪咕当前期榜单，亦接受不带 `chart:` 的榜单编号。`limit` 为 1–100；单次响应最多 2 MiB、1000 条、总等待最多 45 秒。先核对完整列表、总数、续页标记、榜单及当前期编号、重复条目的身份一致性，再应用分页；超限、身份冲突或未知续页协议均不返回部分结果，未知榜单返回 `resource_not_found`。越界保留已核实总数。 数量矛盾返回 `upstream_error`，错误详情中的 `reason=chart_count_mismatch`、`declared_track_count` 和 `received_track_count` 分别说明原因、标称数量和实际数量，不用成功响应掩盖缺失条目。
 
