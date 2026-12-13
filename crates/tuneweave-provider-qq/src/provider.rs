@@ -1638,9 +1638,9 @@ struct QqFavoriteAlbumsResponse {
     hasmore: bool,
     #[serde(deserialize_with = "deserialize_qq_bool")]
     hide: bool,
-    #[serde(rename = "v_list")]
+    #[serde(default, rename = "v_list")]
     albums: Vec<QqFavoriteAlbumItem>,
-    #[serde(rename = "v_failAlbumId")]
+    #[serde(default, rename = "v_failAlbumId")]
     failed_album_ids: Vec<u64>,
     #[serde(flatten)]
     extra: BTreeMap<String, Value>,
@@ -16092,7 +16092,7 @@ fn map_qq_favorite_albums(
     let computed_has_more = u64::from(next_offset) < data.total;
     if returned > limit
         || u64::from(next_offset) > data.total
-        || (data.hasmore && returned == 0)
+        || (returned == 0 && (data.number != 0 || data.hasmore))
         || data.hasmore != computed_has_more
     {
         return Err(qq_data_error(
@@ -24607,6 +24607,41 @@ mod tests {
     }
 
     #[test]
+    fn favorite_album_mapping_accepts_omitted_arrays_on_empty_pages() {
+        for scope in ["user", "current_account"] {
+            for fields in [
+                json!({}),
+                json!({"v_list":[]}),
+                json!({"v_failAlbumId":[]}),
+                json!({"v_list":[],"v_failAlbumId":[]}),
+            ] {
+                let mut data = json!({"number":0,"total":0,"hasmore":0,"hide":false});
+                data.as_object_mut()
+                    .unwrap()
+                    .extend(fields.as_object().unwrap().clone());
+                let page =
+                    map_qq_favorite_albums("encrypted-uin", 0, 20, scope, response(data)).unwrap();
+                assert!(page.items.is_empty());
+                assert_eq!(page.pagination.total, Some(0));
+                assert_eq!(page.pagination.next_offset, None);
+                assert_eq!(page.pagination.extensions["failed_album_ids"], json!([]));
+            }
+        }
+        let page = map_qq_favorite_albums(
+            "encrypted-uin",
+            0,
+            20,
+            "user",
+            response(json!({
+                "number":1,"total":1,"hasmore":0,"hide":false,
+                "v_list":[sample_favorite_album(100,"001uKKpF1RuJSd","专辑")]
+            })),
+        )
+        .unwrap();
+        assert_eq!(page.items.len(), 1);
+    }
+
+    #[test]
     fn favorite_album_mapping_preserves_identity_times_singers_and_page_metadata() {
         let mut url_album = sample_favorite_album(100, "001uKKpF1RuJSd", "叶惠美");
         url_album["logo"] =
@@ -24699,6 +24734,11 @@ mod tests {
         };
         let mut fixtures = vec![
             json!({}),
+            json!({"number":1,"total":0,"hasmore":0,"hide":false}),
+            json!({"number":0,"total":1,"hasmore":0,"hide":false}),
+            json!({"number":0,"total":0,"hasmore":1,"hide":false}),
+            json!({"number":0,"total":0,"hasmore":0,"hide":false,"v_list":null}),
+            json!({"number":0,"total":0,"hasmore":0,"hide":false,"v_failAlbumId":{}}),
             json!({
                 "number": 2, "total": 2, "hasmore": false, "hide": false,
                 "v_list": [
