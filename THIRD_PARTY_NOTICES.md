@@ -24,6 +24,14 @@ future ports can be audited precisely.
 - Used for: NetEase Cloud Music request protocols, endpoint behavior, response
   normalization, and authentication flow research.
 
+## MFC-Creations/NeteaseCloudMusicApi
+
+- Source: https://github.com/MFC-Creations/NeteaseCloudMusicApi
+- Reviewed commit: `eca6c3f427c17b8841ba12b72e832ce7324d9af5`
+- License: MIT
+- Used for: PC search chart directory and detail request behavior, verified
+  against the official service.
+
 ## MOPELotus/Lotus-ReFactor
 
 - Source: https://github.com/MOPELotus/Lotus-ReFactor
@@ -58,6 +66,8 @@ independent implementation of observed request and response behavior.
 
 - Source: https://github.com/MakcRe/KuGouMusicApi
 - Reviewed commit: `62ac8e2f209438d5d480a1dc9dd78b50a52b5748`
+- Additional reviewed commit: `ea838d367cd13650920448e4777c52fabbbc72f3`
+  (artist, album, comment, recommendation and favorite category queries).
 - License: MIT
 - Used for: KuGou request signing, device identity, authentication, catalog,
   lyric, playlist, and media URL behavior research.
@@ -68,6 +78,8 @@ independent implementation of observed request and response behavior.
 - Reviewed commit: `fbb0121d0c23088c74d63bc95a005c6fada413c1`
 - Additional reviewed commit: `931e874149bdb38a266bd45035a716206cb8cbf9`
   (mobile chart catalogue endpoint, verified against the official service).
+- Additional reviewed commit: `c21cc3cbd2fe039f92e3516bf225349c8a9e15fb`
+  (playlist square recommendation endpoint).
 - License: Apache License 2.0
 - Used for: Migu catalog, login, PACM token, resource identity, entitlement,
   and media URL behavior research.
@@ -107,6 +119,8 @@ under TuneWeave's architecture.
 - Additional reviewed commit: `b60422e7f49b28ba9d9851e73aa92d79661d9c72`
   (bounded remote signing retry research; independently implemented for the
   TuneWeave signing protocol without retrying platform business requests).
+- Additional reviewed commit: `bf5834e754bc64fcec48e45abce53419b1936e02`
+  (instrumental track metadata and optional vocal field behavior).
 - License: GNU Affero General Public License v3.0
 - Used for: identifying official Soda recent-playback and music-wall endpoint
   contracts, independently tested against official services.
