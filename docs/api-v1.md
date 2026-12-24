@@ -312,6 +312,7 @@ B站视频搜索使用 `GET /v1/search?platform=bilibili&type=video&q=关键词`
 | `GET` | `/v1/search/general` | 平台综合搜索结果 |
 | `GET` | `/v1/search/default` | 默认搜索词 |
 | `GET` | `/v1/search/trending` | 热搜目录 |
+| `GET` | `/v1/extensions/netease/search/charts` | 网易云搜索分榜目录，带 `id` 时查询分榜详情 |
 | `GET` | `/v1/search/suggestions` | 搜索建议 |
 | `GET` | `/v1/search/multimatch` | 高置信多类型匹配 |
 | `GET/POST` | `/v1/search/match` | 通过标签、时长和 MD5 匹配本地歌曲 |
@@ -329,6 +330,8 @@ GET /v1/search?q=海阔天空&type=track&platform=all&limit=20&offset=0
 搜索 `data` 使用 `type` 判别资源种类。多平台结果保留各自资源引用，不会把不同平台 ID 合并为同一个 ID。
 
 酷狗 `GET /v1/search/default?platform=kugou` 返回官方桌面 Web 首页当前轮播的第一条 `main_title`，作为可直接搜索的歌曲关键词；副标题只放在扩展字段，不把广告链接或封面提升成资源。该请求固定使用匿名 Web 入口，不读取或刷新默认账户凭据。空轮播返回 `resource_not_found`，不会伪造备用词。
+
+网易云搜索分榜沿用扩展接口的平台响应结构。从 `data.data.tabInfo.list` 读取分榜名称和 ID，将 ID 按查询参数编码后原样传回，例如 `GET /v1/extensions/netease/search/charts?id=HOT_SEARCH_SONG%23%40%23`。详情列表位于 `data.data.itemList`。支持可选 `account` 或调用方凭据。原有 `/v1/search/trending` 的 `brief` 和 `full` 视图保持不变。
 
 酷我搜索建议使用 `GET /v1/search/suggestions?platform=kuwo&client=web&q=周杰伦`；热搜使用 `GET /v1/search/trending?platform=kuwo&detail=full`，也接受 `detail=brief`。两者均使用匿名 Web 来源，拒绝显式账户和调用方凭据，不读取默认账户。建议只支持 `client=web`，查询去除首尾空白后限 1–128 个 UTF-16 单元且不得含控制字符。关键词保留上游顺序和重复项；建议中的资源类型、完整资源和展示字段保持未知。热搜两种视图均只返回关键词和原始位置排名，`metadata_scope=keywords_only`，不补造热度、图标或描述。每次读取限 45 秒、256 KiB、100 项；明确空数组可返回空结果，业务错误、缺失数据或损坏条目返回错误。
 

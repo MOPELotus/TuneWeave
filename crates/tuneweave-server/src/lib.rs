@@ -1521,6 +1521,10 @@ pub fn build_router(state: AppState) -> Router {
             "/account/history/podcast-episodes",
             get(account_recent_podcast_episode_history),
         )
+        .route(
+            "/extensions/netease/search/charts",
+            get(netease_search_charts),
+        )
         .route("/extensions/netease/calendar", get(netease_calendar))
         .route(
             "/extensions/netease/anonymous-session",
@@ -17816,6 +17820,39 @@ fn parse_anti_cheat_token_version(value: Option<&str>) -> Result<AntiCheatTokenV
         ))
         .into()),
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NeteaseSearchChartsQuery {
+    account: Option<String>,
+    id: Option<String>,
+}
+
+async fn netease_search_charts(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    params: Result<Query<NeteaseSearchChartsQuery>, QueryRejection>,
+) -> Result<Json<ApiResponse<Value>>, ApiError> {
+    let params = query_params(params)?;
+    let (uri, data) = match params.id {
+        None => ("/api/search/pc/chart/list", json!({})),
+        Some(id) if id.trim().is_empty() || id.chars().any(char::is_control) || id.len() > 512 => {
+            return Err(TuneWeaveError::invalid_request("invalid search chart id").into());
+        }
+        Some(id) => ("/api/search/pc/chart/detail", json!({"id": id})),
+    };
+    netease_extension_api(
+        State(state),
+        headers,
+        Ok(Json(NeteaseExtensionApiBody {
+            uri: uri.to_owned(),
+            data,
+            crypto: Some("xeapi".to_owned()),
+            account: params.account,
+        })),
+    )
+    .await
 }
 
 async fn netease_calendar(
@@ -44333,6 +44370,30 @@ mod tests {
         assert_eq!(json["error"]["code"], "invalid_request");
         assert_eq!(json["error"]["details"]["parameter"], "start_time");
         assert_eq!(json["error"]["details"]["value"], "tomorrow");
+    }
+
+    #[tokio::test]
+    async fn netease_search_charts_preserve_opaque_ids_and_accounts() {
+        let path = "/v1/extensions/netease/search/charts";
+        let (status, body) = json_response_from(test_app_with_provider(), path).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["data"]["uri"], "/api/search/pc/chart/list");
+        assert_eq!(body["data"]["data"], json!({}));
+        assert_eq!(body["data"]["crypto"], "xeapi");
+        let (status, body) = json_response_from(
+            test_app_with_provider(),
+            &format!("{path}?id=HOT_SEARCH_SONG%23%40%23&account=personal"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["data"]["uri"], "/api/search/pc/chart/detail");
+        assert_eq!(body["data"]["data"]["id"], "HOT_SEARCH_SONG#@#");
+        assert_eq!(body["meta"]["account"], "personal");
+        for query in ["id=", "id=%20", "id=%00", "uri=test"] {
+            let (status, _) =
+                json_response_from(test_app_with_provider(), &format!("{path}?{query}")).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+        }
     }
 
     #[tokio::test]
