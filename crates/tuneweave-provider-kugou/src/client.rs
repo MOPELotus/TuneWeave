@@ -49,6 +49,7 @@ pub(crate) mod concept_collection;
 mod discovery;
 mod dto;
 mod openapi;
+pub(crate) mod personal;
 pub(crate) mod search_default;
 pub(crate) mod search_suggestions;
 pub(crate) mod video_streams;

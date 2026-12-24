@@ -76,6 +76,18 @@ fn invalid() -> TuneWeaveError {
         .with_platform(Platform::Kugou)
 }
 
+pub(super) fn parameters(request: &PlatformApiRequest) -> Result<Value> {
+    let mut data = request.data.clone();
+    let fields = data.as_object_mut().ok_or_else(invalid)?;
+    for key in ["id", "artist_id", "cid"] {
+        if let Some(value) = fields.get_mut(key) {
+            let n = super::dto::Number::try_from(value.take()).map_err(|_| invalid())?;
+            *value = Value::from(n.0);
+        }
+    }
+    Ok(json!({(request.uri.as_str()): data}))
+}
+
 impl Request {
     fn page(&mut self, name: &'static str, page: Option<u32>, limit: Option<u32>) -> Result<()> {
         let page = page.unwrap_or(1);
@@ -97,16 +109,7 @@ impl Request {
         if request.account.is_some() || request.protocol.is_some() {
             return Err(invalid());
         }
-        let mut data = request.data.clone();
-        let fields = data.as_object_mut().ok_or_else(invalid)?;
-        for key in ["id", "artist_id"] {
-            if let Some(value) = fields.get_mut(key) {
-                let n = super::dto::Number::try_from(value.take()).map_err(|_| invalid())?;
-                *value = Value::from(n.0);
-            }
-        }
-        let lookup: Lookup =
-            serde_json::from_value(json!({(request.uri.as_str()): data})).map_err(|_| invalid())?;
+        let lookup: Lookup = serde_json::from_value(parameters(request)?).map_err(|_| invalid())?;
         let mut r = Self {
             host: "gateway.kugou.com",
             ..Self::default()

@@ -37,6 +37,8 @@ mod video_streams;
 mod videos;
 
 #[cfg(test)]
+mod discovery_tests;
+#[cfg(test)]
 mod search_default_tests;
 #[cfg(test)]
 mod search_suggestions_tests;
@@ -99,6 +101,30 @@ impl MusicProvider for KugouProvider {
         &self,
         request: &tuneweave_core::PlatformApiRequest,
     ) -> Result<serde_json::Value> {
+        if let Some(op) = crate::client::personal::Personal::parse(request)? {
+            let account = request
+                .account
+                .as_deref()
+                .or_else(|| self.caller_credential.as_ref().map(|_| "default"))
+                .ok_or_else(session::authentication_required)?;
+            if op.concept_only() {
+                let (credential, _) = self
+                    .selected(account)?
+                    .ok_or_else(session::authentication_required)?;
+                if !matches!(credential, KugouCredential::Native(native) if native.session.client == crate::KugouLoginClient::Concept)
+                {
+                    return Err(kugou_invalid_request(
+                        "KuGou favorite categories require a Concept account",
+                    ));
+                }
+            }
+            let read = self.begin_native_read(account, None).await?;
+            let result = match read.session() {
+                Ok(session) => self.client.personal_discovery(&op, session).await,
+                Err(error) => Err(error),
+            };
+            return self.finish_account_read(read, result);
+        }
         self.require_public_source()?;
         self.client.discovery(request).await
     }

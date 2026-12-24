@@ -752,6 +752,18 @@ Uni Playlist 端点位于 `/v1/uni/*`，服务端歌单也可通过统一 `/v1/p
 
 歌曲 ID 和哈希可从搜索结果的 `extensions.album_audio_id` 与 `extensions.hash` 取得。最新和最赞排序使用酷狗的 HTTP 排行接口，查询参数与结果以明文传输，使用独立临时匿名设备。其他查询使用 HTTPS。
 
+## 酷狗账户扩展查询
+
+同一入口还支持以下只读操作。显式传入顶层 `account` 或使用调用方凭据，二者选一。例如 `{"operation":"artist_listened","account":"personal","data":{"id":"3520","page":1,"limit":20}}`。这些操作需要原生客户端账户，Web 会话不适用。每次请求读取一页，`limit` 默认 50，范围 1–100。业务数据位于 `data.data`。
+
+| operation | data 参数 |
+|---|---|
+| `artist_memory` | 歌手 `id`，可选 `limit`，读取听歌回忆 |
+| `artist_listened` | 歌手 `id`，可选 `page`、`limit`，读取听过的歌曲 |
+| `daily_more` | 传 `{}` 读取额外日推，歌曲数量及会员资格由平台决定 |
+| `favorite_categories` | 概念版收藏分类，可选 `total_ver`，首次传 0 |
+| `favorite_category_songs` | 从分类定义取得 `cid`、`name`，可选 `offset`、`limit`，偏移从 0 开始 |
+
 ## 酷我公开目录搜索
 
 `GET /v1/search?platform=kuwo&kind=album|artist|playlist|mv&q=...` 支持专辑、歌手、歌单和全局 MV 搜索，使用既有 `SearchItem` 联合类型；歌曲仍使用 `kind=track`。`limit` 为 1–100，`offset` 从 0 开始，只接受默认搜索方式；不接受账户、调用方凭证、`search_id`、高亮、选择器或视频过滤。

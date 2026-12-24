@@ -17942,6 +17942,7 @@ struct QqExtensionBatchBody {
 #[serde(deny_unknown_fields)]
 struct KugouExtensionApiBody {
     operation: String,
+    account: Option<String>,
     data: Value,
 }
 
@@ -17954,7 +17955,7 @@ async fn kugou_extension_api(
     let access = CallerCredentialSet::from_headers(&headers, &state)?.select_provider(
         &state,
         Platform::Kugou,
-        None,
+        body.account.as_deref(),
         AccountSelection::Optional,
     )?;
     let data = access
@@ -17963,7 +17964,7 @@ async fn kugou_extension_api(
             uri: body.operation,
             data: body.data,
             protocol: None,
-            account: None,
+            account: access.provider_account.clone(),
         })
         .await?;
     Ok(Json(access.response(data, Platform::Kugou)))
@@ -44450,6 +44451,40 @@ mod tests {
         assert_eq!(json["data"]["crypto"], "linuxapi");
         assert_eq!(json["meta"]["platform"], "netease");
         assert_eq!(json["meta"]["account"], "green-diamond");
+    }
+
+    #[tokio::test]
+    async fn kugou_extensions_validate_scope_before_network_access() {
+        use tuneweave_provider_kugou::{KugouConfig, KugouProvider};
+        let mut registry = ProviderRegistry::new();
+        registry
+            .register(KugouProvider::new(KugouConfig::default()).unwrap())
+            .unwrap();
+        let app = build_router(AppState::new(registry, Platform::Kugou));
+        for body in [
+            json!({"operation":"album_audios","account":"A","data":{"id":1}}),
+            json!({"operation":"artist_memory","data":{"id":0}}),
+            json!({"operation":"artist_info","data":{"id":1},"uri":"https://example.org"}),
+            json!({"operation":"comments","data":{"id":"123","order":"newest"}}),
+            json!({"operation":"unknown","data":{}}),
+        ] {
+            let (status, body) = json_request_from(
+                app.clone(),
+                Method::POST,
+                "/v1/extensions/kugou/api",
+                Some(body),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        }
+        let (status, body) = json_request_from(
+            app,
+            Method::POST,
+            "/v1/extensions/kugou/api",
+            Some(json!({"operation":"daily_more","data":{}})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     }
 
     #[tokio::test]
