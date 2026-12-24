@@ -46,6 +46,7 @@ pub(crate) mod catalog;
 pub(crate) mod charts;
 pub(crate) mod concept_album;
 pub(crate) mod concept_collection;
+mod discovery;
 mod dto;
 mod openapi;
 pub(crate) mod search_default;

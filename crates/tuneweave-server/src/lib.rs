@@ -1562,6 +1562,7 @@ pub fn build_router(state: AppState) -> Router {
             "/extensions/migu/songs/by-songid",
             post(migu_identifiers::tracks),
         )
+        .route("/extensions/kugou/api", post(kugou_extension_api))
         .route("/extensions/qq/api", post(qq_extension_api))
         .route("/extensions/qq/batch", post(qq_extension_batch))
         .route(
@@ -17935,6 +17936,37 @@ struct QqExtensionBatchBody {
     #[serde(default)]
     signed: bool,
     account: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KugouExtensionApiBody {
+    operation: String,
+    data: Value,
+}
+
+async fn kugou_extension_api(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    payload: Result<Json<KugouExtensionApiBody>, JsonRejection>,
+) -> Result<Json<ApiResponse<Value>>, ApiError> {
+    let body = json_body(payload)?;
+    let access = CallerCredentialSet::from_headers(&headers, &state)?.select_provider(
+        &state,
+        Platform::Kugou,
+        None,
+        AccountSelection::Optional,
+    )?;
+    let data = access
+        .provider
+        .platform_api(&PlatformApiRequest {
+            uri: body.operation,
+            data: body.data,
+            protocol: None,
+            account: None,
+        })
+        .await?;
+    Ok(Json(access.response(data, Platform::Kugou)))
 }
 
 async fn qq_extension_api(

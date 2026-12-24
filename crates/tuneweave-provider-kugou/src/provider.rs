@@ -95,6 +95,14 @@ impl MusicProvider for KugouProvider {
         "KuGou Music"
     }
 
+    async fn platform_api(
+        &self,
+        request: &tuneweave_core::PlatformApiRequest,
+    ) -> Result<serde_json::Value> {
+        self.require_public_source()?;
+        self.client.discovery(request).await
+    }
+
     fn capabilities(&self) -> BTreeSet<Capability> {
         BTreeSet::from([
             Capability::QrLogin,
@@ -132,6 +140,7 @@ impl MusicProvider for KugouProvider {
             Capability::SearchDefault,
             Capability::VideoDetail,
             Capability::VideoStream,
+            Capability::PlatformApi,
             Capability::AlbumDetail,
             Capability::ArtistDetail,
             Capability::ArtistCatalog,
@@ -1020,6 +1029,7 @@ mod tests {
                 Capability::SearchDefault,
                 Capability::VideoDetail,
                 Capability::VideoStream,
+                Capability::PlatformApi,
                 Capability::AlbumDetail,
                 Capability::ArtistDetail,
                 Capability::ArtistCatalog,

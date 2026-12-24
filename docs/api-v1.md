@@ -737,6 +737,21 @@ Uni Playlist 端点位于 `/v1/uni/*`，服务端歌单也可通过统一 `/v1/p
 扩展端点仍使用统一响应包络、凭证选择和错误模型，但请求与 `data` 可能包含平台专属结构。它们不允许调用方覆盖目标域名、通用代理、Cookie、任意请求头或重定向策略。完整扩展路由请查阅 [`routes.json`](routes.json)。
 
 
+## 酷狗公开扩展查询
+
+`POST /v1/extensions/kugou/api` 接受操作名和参数，例如 `{"operation":"album_audios","data":{"id":"960399","page":1,"limit":20}}`。公开查询不接受账户、凭据或目标 URL。响应的 `data` 保留平台业务包络。ID 可用十进制字符串或正整数，分页从第 1 页开始，默认 20 条，单页 1–100 条。
+
+| operation | data 参数 |
+|---|---|
+| `album_audios` | 专辑 `id`，可选 `page`、`limit`。返回专辑资料和曲目 |
+| `artist_info`、`artist_profile`、`artist_words` | 歌手 `id`，分别读取听众及简介、主页资料、歌曲热词 |
+| `artist_word_songs` | 歌手 `id` 和 `word`，可选 `page`、`limit` |
+| `song_index`、`song_rank`、`song_trend` | 歌曲 `id`，趋势支持 `days`，默认 30，范围 1–365 |
+| `related`、`ktv_video` | 歌曲 `id`，播放页侧栏可另传 `artist_id`。KTV 返回视频元数据，是否有可用视频取决于上游 |
+| `comments` | 歌曲 `id`、`order`，可选 `page`、`limit`。主列表用 `main`，最新 `newest` 和最赞 `most_liked` 还需传 `hash`。评论列表在 `data.list` |
+
+歌曲 ID 和哈希可从搜索结果的 `extensions.album_audio_id` 与 `extensions.hash` 取得。最新和最赞排序使用酷狗的 HTTP 排行接口，查询参数与结果以明文传输，使用独立临时匿名设备。其他查询使用 HTTPS。
+
 ## 酷我公开目录搜索
 
 `GET /v1/search?platform=kuwo&kind=album|artist|playlist|mv&q=...` 支持专辑、歌手、歌单和全局 MV 搜索，使用既有 `SearchItem` 联合类型；歌曲仍使用 `kind=track`。`limit` 为 1–100，`offset` 从 0 开始，只接受默认搜索方式；不接受账户、调用方凭证、`search_id`、高亮、选择器或视频过滤。
