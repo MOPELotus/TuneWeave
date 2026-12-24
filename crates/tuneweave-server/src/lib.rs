@@ -12588,7 +12588,7 @@ async fn artist_tracks(
     headers: HeaderMap,
 ) -> Result<Json<ApiResponse<Vec<Track>>>, ApiError> {
     let reference = parse_reference(reference)?;
-    let limit = parse_u32_parameter("limit", params.limit.as_deref(), 100)?;
+    let limit = parse_u32_parameter("limit", params.limit.as_deref(), 50)?;
     if !(1..=100).contains(&limit) {
         return Err(TuneWeaveError::invalid_request("limit must be between 1 and 100").into());
     }
@@ -33586,6 +33586,31 @@ mod tests {
         assert_eq!(tracks["meta"]["pagination"]["total"], 566);
         assert_eq!(tracks["meta"]["pagination"]["next_offset"], 11);
         assert_eq!(tracks["meta"]["pagination"]["has_more"], true);
+    }
+
+    #[tokio::test]
+    async fn artist_pages_default_to_fifty_tracks_and_thirty_albums() {
+        for (path, limit, order) in [
+            ("tracks", 50, Some("hot")),
+            ("tracks?order=hot", 50, Some("hot")),
+            ("tracks?order=time&offset=50", 50, Some("time")),
+            ("albums?offset=30", 30, None),
+        ] {
+            let (status, body) = json_response_from(
+                test_app_with_provider(),
+                &format!("/v1/artists/netease:6452/{path}"),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            let pg = &body["meta"]["pagination"];
+            assert_eq!(pg["limit"], limit);
+            let offset = if path.contains("offset=") { limit } else { 0 };
+            assert_eq!(pg["offset"], offset);
+            assert_eq!(pg["next_offset"], offset + 1);
+            if let Some(order) = order {
+                assert_eq!(body["data"][0]["extensions"]["order"], order);
+            }
+        }
     }
 
     #[tokio::test]

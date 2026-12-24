@@ -379,6 +379,20 @@ SDK 的 `ChartTrackListRequest.period` 为 `ChartPeriod::Current`、`Day { date 
 
 ## 资源详情
 
+### 歌手歌曲和专辑分页
+
+| 接口 | 默认条数 | 排序 |
+|---|---:|---|
+| `GET /v1/artists/{ref}/tracks?order=hot` | 50 | 热门，省略排序时也使用热门 |
+| `GET /v1/artists/{ref}/tracks?order=time` | 50 | 最新 |
+| `GET /v1/artists/{ref}/albums` | 30 | 平台原始专辑顺序 |
+
+网易云、QQ 音乐和酷狗支持上述两种歌曲排序。咪咕、酷我和汽水的歌曲目录使用 `order=platform_default`，保留平台提供的顺序。歌曲和专辑均可显式指定 `limit=1–100`。首请求从 `offset=0` 开始，按 `meta.pagination.has_more` 和 `next_offset` 翻页，后续请求保持相同排序。末页 `has_more=false`、`next_offset=null`。总数无法确定时 `total` 为 `null`。
+
+例如 `GET /v1/artists/netease:6452/tracks?order=time&offset=50` 读取最新歌曲的第二页，`GET /v1/artists/netease:6452/albums?offset=30` 读取专辑的第二页。
+
+### 各平台资源说明
+
 汽水专辑详情 `/v1/albums/soda:{id}` 与 `/tracks` 支持公开来源、显式账户别名或调用方凭证。账户来源先核验 UID 并完整读取官方 PC 专辑，再应用 `offset` / `limit`（1–100）；保留顺序、重复项及从 0 开始的 `extensions.album_position`。没有显式账户时使用公开分享入口；账户错误不会改为匿名请求。账户读取最多 8 MiB、10,000 首，含身份核验共限 45 秒。
 
 账户专辑的扩展字段 `backend=official_pc_account_album`、`source_user_id`、`complete_read` 和 `source_snapshot_id` 分别说明来源、查询 UID、完整读取状态及绑定登录与目录的不透明版本。`type=album` 可用于 Uni 歌单导入与物化；导入期间版本不一致会失败，不保留部分结果。完整读取不代表上游事务快照，专辑目录也不代表已购买或可播放。真实账户验收待完成。
