@@ -13133,7 +13133,14 @@ fn map_artist_albums_response(
         .collect::<Result<Vec<_>>>()?;
     let consumed = u32::try_from(items.len()).unwrap_or(u32::MAX);
     let next_offset = offset.saturating_add(consumed);
-    let has_more = response.more.unwrap_or(consumed == limit);
+    let total = response.total.or_else(|| {
+        let count = response.artist.as_ref()?.get("albumSize")?;
+        count.as_u64().or_else(|| count.as_str()?.parse().ok())
+    });
+    let has_more = next_offset > offset
+        && response.more.unwrap_or_else(|| {
+            total.map_or(consumed == limit, |count| u64::from(next_offset) < count)
+        });
     let mut extensions = Extensions::new();
     insert_extension(&mut extensions, "artist", response.artist);
     Ok(Page {
@@ -13141,8 +13148,8 @@ fn map_artist_albums_response(
         pagination: PageMeta {
             limit,
             offset,
-            total: response.total,
-            next_offset: (has_more && consumed > 0).then_some(next_offset),
+            total,
+            next_offset: has_more.then_some(next_offset),
             has_more,
             extensions,
         },
@@ -13167,16 +13174,17 @@ fn map_artist_tracks_response(
         .collect::<Result<Vec<_>>>()?;
     let consumed = u32::try_from(items.len()).unwrap_or(u32::MAX);
     let next_offset = offset.saturating_add(consumed);
-    let has_more = response
-        .more
-        .unwrap_or_else(|| total.map_or(consumed == limit, |total| u64::from(next_offset) < total));
+    let has_more = next_offset > offset
+        && response.more.unwrap_or_else(|| {
+            total.map_or(consumed == limit, |total| u64::from(next_offset) < total)
+        });
     Ok(Page {
         items,
         pagination: PageMeta {
             limit,
             offset,
             total,
-            next_offset: (has_more && consumed > 0).then_some(next_offset),
+            next_offset: has_more.then_some(next_offset),
             has_more,
             extensions: Extensions::new(),
         },
@@ -25814,10 +25822,35 @@ mod tests {
             1007
         );
         assert_eq!(page.pagination.offset, 5);
-        assert_eq!(page.pagination.total, None);
+        assert_eq!(page.pagination.total, Some(42));
         assert_eq!(page.pagination.next_offset, Some(7));
         assert!(page.pagination.has_more);
         assert_eq!(page.pagination.extensions["artist"]["albumSize"], 42);
+    }
+
+    #[test]
+    fn artist_pagination_stops_on_empty_pages_and_respects_album_totals() {
+        let empty: ArtistTracksEnvelope =
+            serde_json::from_value(json!({"songs":[],"total":100,"more":true})).unwrap();
+        let page = map_artist_tracks_response(empty, 50, 100).unwrap();
+        assert!(!page.pagination.has_more);
+        assert_eq!(page.pagination.next_offset, None);
+        let albums: ArtistAlbumsEnvelope = serde_json::from_value(json!({
+            "artist":{"albumSize":"43"},"total":31,
+            "hotAlbums":[{"id":123,"name":"Last","artists":[{"id":6452,"name":"Singer"}]}]
+        }))
+        .unwrap();
+        let page = map_artist_albums_response(albums, 1, 30).unwrap();
+        assert_eq!(page.pagination.total, Some(31));
+        assert!(!page.pagination.has_more);
+        assert_eq!(page.pagination.next_offset, None);
+        let albums: ArtistAlbumsEnvelope =
+            serde_json::from_value(json!({"artist":{"albumSize":"43"},"hotAlbums":[],"more":true}))
+                .unwrap();
+        let page = map_artist_albums_response(albums, 30, 60).unwrap();
+        assert_eq!(page.pagination.total, Some(43));
+        assert!(!page.pagination.has_more);
+        assert_eq!(page.pagination.next_offset, None);
     }
 
     #[test]
