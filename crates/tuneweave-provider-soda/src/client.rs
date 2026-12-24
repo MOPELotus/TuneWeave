@@ -523,6 +523,12 @@ struct SodaSearchEntity {
     track: Option<SodaTrack>,
 }
 
+fn deserialize_vocal<'de, D: serde::Deserializer<'de>>(
+    decoder: D,
+) -> std::result::Result<Option<i64>, D::Error> {
+    Ok(Value::deserialize(decoder)?.as_i64())
+}
+
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 struct SodaTrack {
@@ -548,6 +554,7 @@ struct SodaTrack {
     sharable_platforms: Vec<String>,
     tags: Vec<SodaTrackTag>,
     karaoke: SodaKaraoke,
+    #[serde(default, deserialize_with = "deserialize_vocal")]
     vocal: Option<i64>,
 }
 
@@ -3042,6 +3049,7 @@ fn map_track(source: SodaTrack, backend: &'static str) -> Result<Track> {
     extensions.insert("karaoke".to_owned(), json!(source.karaoke));
     if let Some(vocal) = source.vocal {
         extensions.insert("vocal".to_owned(), json!(vocal));
+        extensions.insert("is_instrumental".to_owned(), json!(vocal == 2));
     }
     extensions.insert(
         "catalog_rights_are_not_live_playback".to_owned(),
@@ -3616,6 +3624,40 @@ mod tests {
         assert!(parse_search_response(invalid_id.as_bytes(), 0).is_err());
         let wrong_group = SEARCH_RESPONSE.replace("\"id\":\"tracks\"", "\"id\":\"albums\"");
         assert!(parse_search_response(wrong_group.as_bytes(), 0).is_err());
+    }
+
+    #[test]
+    fn track_detail_tolerates_unknown_vocal_shapes() {
+        let id = SodaTrackIdentity::parse("7304719759323564095").unwrap();
+        for (field, expected) in [
+            ("", None),
+            ("null", None),
+            ("true", None),
+            ("2.0", None),
+            (r#""2""#, None),
+            ("{}", None),
+            ("1", Some(1)),
+            ("2", Some(2)),
+        ] {
+            let replacement = if field.is_empty() {
+                String::new()
+            } else {
+                format!(r#""vocal":{field},"#)
+            };
+            let body = TRACK_DETAIL_RESPONSE.replace(r#""vocal":1,"#, &replacement);
+            let track = parse_track_detail_response(body.as_bytes(), &id).unwrap();
+            assert_eq!(
+                track.extensions.get("vocal").and_then(|v| v.as_i64()),
+                expected
+            );
+            assert_eq!(
+                track
+                    .extensions
+                    .get("is_instrumental")
+                    .and_then(|v| v.as_bool()),
+                expected.map(|v| v == 2)
+            );
+        }
     }
 
     #[test]

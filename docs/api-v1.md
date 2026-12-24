@@ -283,6 +283,8 @@ B站视频搜索使用 `GET /v1/search?platform=bilibili&type=video&q=关键词`
 
 专辑保留每位歌手的独立引用；歌单引用使用全局 `gid`，旧数字 ID 保留在 `extensions.special_id`，创建者的用户 ID 保留在 `extensions.owner_id`。歌手的 `video_count` 不替代 `mv_count`，未知数量与收藏状态保持未知。当前仅支持匿名、默认 `variant`，拒绝账户别名、调用方凭证及尚未支持的筛选选项；账号搜索和更多媒体目录另行接入。
 
+汽水歌曲详情通过 `extensions.vocal` 保留平台整数标记，值为 `2` 时 `extensions.is_instrumental` 为真。字段缺失或类型异常时省略两项，其他歌曲信息仍正常返回。
+
 汽水统一搜索支持 `type=track`、`type=album`、`type=playlist` 和 `type=artist`，例如 `GET /v1/search?platform=soda&type=album&q=周杰伦&offset=17&limit=25`。专辑、歌单和歌手保留各自的结果类型、资源引用与元数据；`limit` 为 1–100，统一分页可跨越上游每页 20 条的边界。未指定账户时使用原有匿名 Android 入口，不读取默认登录凭据；显式 `account=personal`、`account=default` 或调用方凭据使用官方 PC 账户搜索。四种类型均只接受默认 `variant`，不接受外部 `search_id`、高亮、选择器或视频筛选。缺失的曲目总数保持未知，响应中的分页 `total` 不从单页数量推测。
 
 汽水匿名歌曲搜索遇到 Android 上游返回 HTTP 200 空响应时，若已配置[汽水签名服务](authentication.md#汽水官方签名服务)，会从第一页重新使用签名的 PC 搜歌接口。它只使用进程内独立的匿名设备身份，不发送账号 Cookie 或读取默认登录凭据；结果标记 `backend=official_pc_signed_track_search`。签名回退按上游游标读取，最多 6 页、总期限 45 秒。不配签名器时，空响应仍返回 `502 upstream_error`，并提供 `upstream_http_status` 和 `upstream_response_empty: true`。回退失败时返回 PC 路径失败的诊断，附带 `android_search_empty: true`。上游明确返回无匹配歌曲时正常返回空结果；明确要求额外验证时不会切换入口。
