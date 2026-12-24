@@ -44,6 +44,7 @@ pub(crate) mod playlist_tags;
 pub(crate) mod playlist_write;
 pub(crate) mod purchased_albums;
 mod purchases;
+mod recommended_playlists;
 pub(crate) mod search_suggestions;
 pub(crate) mod search_trending;
 pub(crate) mod similar_artists;

@@ -281,6 +281,7 @@ impl MusicProvider for MiguProvider {
             Capability::AudioStream,
             Capability::Lyrics,
             Capability::PlaylistRead,
+            Capability::Recommendations,
             Capability::SearchTracks,
             Capability::SearchPlaylists,
             Capability::SearchArtists,
@@ -309,6 +310,49 @@ impl MusicProvider for MiguProvider {
             Capability::ChartTracks,
             Capability::ChartHistoricalTracks,
         ])
+    }
+
+    async fn recommended_playlists(
+        &self,
+        request: &tuneweave_core::RecommendationRequest,
+    ) -> Result<Page<Playlist>> {
+        use tuneweave_core::RecommendationSource;
+        self.require_public_source()?;
+        if request.account.is_some()
+            || request.area_id.is_some()
+            || !matches!(
+                request.source,
+                RecommendationSource::Daily | RecommendationSource::Personalized
+            )
+            || !(1..=100).contains(&request.limit)
+        {
+            return Err(migu_invalid_request(
+                "Migu playlist recommendations require a public default or personalized request without an area",
+            ));
+        }
+        let all = self.client.playlist_square().await?;
+        let total = all.len() as u64;
+        let items: Vec<_> = all
+            .into_iter()
+            .skip(request.offset as usize)
+            .take(request.limit as usize)
+            .collect();
+        let end = u64::from(request.offset) + items.len() as u64;
+        let has_more = end < total;
+        Ok(Page {
+            items,
+            pagination: PageMeta {
+                limit: request.limit,
+                offset: request.offset,
+                total: Some(total),
+                has_more,
+                next_offset: has_more.then_some(end as u32),
+                extensions: Extensions::from([(
+                    "backend".into(),
+                    json!("official_playlist_square"),
+                )]),
+            },
+        })
     }
 
     async fn chart_catalog(
@@ -1250,6 +1294,7 @@ mod tests {
                 Capability::AudioStream,
                 Capability::Lyrics,
                 Capability::PlaylistRead,
+                Capability::Recommendations,
                 Capability::SearchTracks,
                 Capability::SearchPlaylists,
                 Capability::SearchArtists,

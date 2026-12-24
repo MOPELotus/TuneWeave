@@ -509,6 +509,8 @@ GET /v1/tracks/{ref}/stream?quality=lossless&playback_platform=qq&fallback=true&
 
 ## 歌单与写操作
 
+咪咕公开歌单广场使用 `GET /v1/recommendations/playlists?platform=migu&limit=6`。默认来源和 `source=personalized` 都返回当前“猜你喜欢”列表。每次重新读取平台结果，在当次去重后的列表内按 `offset` 和 `limit` 分页。推荐可能轮换，建议一次读取完整列表。该入口不接受账户、调用方凭据或地区筛选。
+
 酷我公开歌单精选目录使用 `GET /v1/playlists?platform=kuwo&catalog=latest|hot`；必须明确选择 `latest`（官网“最新”）或 `hot`（官网“最热”）。`limit` 默认为 20、范围 1–100，`offset` 默认为 0；接口最多读取所需的 6 个官方 20 项页面，并在 45 秒总预算、每页 2 MiB 内校验页号、页大小、总数和不重复的歌单 ID。也可通过 `GET /v1/playlists/tags?platform=kuwo` 读取官方当前标签分组，再使用其中标签的 `id` 调用 `GET /v1/playlists?platform=kuwo&catalog=tag&tag_id=...`；标签 ID 必须来自当前目录，`tag` 目录不接受 `latest`/`hot` 排序参数。以上目录只支持匿名访问，账户别名和调用方凭证会在网络请求前拒绝；未实现该目录的 Provider 保持不支持。返回的是精选目录窗口，不代表平台全部歌单，也不保证跨页或跨调用事务快照。结果引用是普通 `kuwo:{id}` 歌单，可继续使用下方歌单详情、曲目读取和 Uni `playlist` 导入；创建者歌手身份、订阅状态、发布日期和播放权益不会从歌单行推断。
 
 酷狗原生标准版／概念版账户可用于歌曲详情、`/v1/tracks/kugou:{album_audio_id}/stream`、`/download` 及相应重定向入口；播放批量入口也沿用同一账户路径。服务端模式使用 `account=A`，调用方模式使用现有凭证请求头并省略账户别名。Web Cookie 暂不支持这条原生媒体链。歌曲详情提供目录信息；播放／下载会重新核对目录身份与音频哈希，并依次取得用户授权、单曲授权和当前媒体地址，不能用已购记录或会员标记代替实时授权。
