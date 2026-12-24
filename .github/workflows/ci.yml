@@ -33,7 +33,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest, macos-15-intel]
     defaults:
       run:
         working-directory: tools/netease-watchman
@@ -84,7 +84,7 @@ jobs:
         os:
           - ubuntu-latest
           - windows-latest
-          - macos-latest
+          - macos-15-intel
     steps:
       - name: Check out source
         uses: actions/checkout@v7
@@ -97,3 +97,13 @@ jobs:
 
       - name: Build release workspace
         run: cargo build --workspace --release --locked
+
+      - name: Cross-compile and verify Apple Silicon binary
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          rustup target add aarch64-apple-darwin
+          cargo build --release --locked --package tuneweave-server --bin tuneweave --target aarch64-apple-darwin
+          binary=target/aarch64-apple-darwin/release/tuneweave
+          lipo "$binary" -verify_arch arm64
+          codesign --verify "$binary"

@@ -50,13 +50,15 @@ jobs:
             asset_platform: windows
             asset_architecture: aarch64
             asset_extension: .exe
-          - os: macos-latest
+          # Avoid ARM runner queues (actions/runner-images#15291).
+          # Revisit before macOS 15 deprecation in August 2027 (#15456).
+          - os: macos-15-intel
             target: x86_64-apple-darwin
             binary: tuneweave
             asset_platform: macos
             asset_architecture: x86_64
             asset_extension: ""
-          - os: macos-latest
+          - os: macos-15-intel
             target: aarch64-apple-darwin
             binary: tuneweave
             asset_platform: macos
@@ -112,6 +114,12 @@ jobs:
           mkdir -p dist
           asset="tuneweave-${RELEASE_TAG}-${ASSET_PLATFORM}-${ASSET_ARCHITECTURE}${ASSET_EXTENSION}"
           cp "target/${TARGET}/release/${BINARY}" "dist/${asset}"
+          if [[ "${ASSET_PLATFORM}" == macos ]]; then
+            lipo "dist/${asset}" -verify_arch "${ASSET_ARCHITECTURE/aarch64/arm64}"
+            if [[ "${ASSET_ARCHITECTURE}" == aarch64 ]]; then
+              codesign --verify "dist/${asset}"
+            fi
+          fi
           cd dist
           if command -v sha256sum >/dev/null 2>&1; then
             sha256sum "${asset}" > "${asset}.sha256"
