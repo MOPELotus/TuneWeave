@@ -1,7 +1,81 @@
 use super::*;
 use tuneweave_core::{ArtistCatalogFilter, ArtistVideoTag};
 
+// QQ caps a singer query at 30 rows. Continue from the actual cursor even
+// when a physical page is short. Repeated entries retain their positions.
+async fn singer_window<T, F: std::future::Future<Output = Result<Page<T>>>>(
+    limit: u32,
+    offset: u32,
+    mut fetch: impl FnMut(u32, u32) -> F,
+) -> Result<Page<T>> {
+    let mut all = fetch(offset, limit.min(30)).await?;
+    let mut counts = vec![all.items.len()];
+    while all.items.len() < limit as usize {
+        let Some(next) = all.pagination.next_offset else {
+            break;
+        };
+        if next <= offset || next - offset != all.items.len() as u32 {
+            return Err(qq_data_error(
+                "QQ singer catalogue cursor did not advance correctly",
+            ));
+        }
+        let page = fetch(next, (limit - all.items.len() as u32).min(30)).await?;
+        if page.items.is_empty() && page.pagination.has_more {
+            return Err(qq_data_error(
+                "QQ singer catalogue returned an empty intermediate page",
+            ));
+        }
+        counts.push(page.items.len());
+        all.items.extend(page.items);
+        all.pagination.total = page.pagination.total;
+        all.pagination.next_offset = page.pagination.next_offset;
+        all.pagination.has_more = page.pagination.has_more;
+    }
+    all.pagination.limit = limit;
+    if counts.len() > 1 {
+        let ext = &mut all.pagination.extensions;
+        ext.insert("upstream_page_sizes".into(), json!(counts));
+        ext.insert("upstream_returned".into(), json!(all.items.len()));
+    }
+    Ok(all)
+}
+
 impl QqProvider {
+    pub(super) async fn read_singer_page<T: Send>(
+        &self,
+        mid: &str,
+        limit: u32,
+        offset: u32,
+        api: QqApiRequest,
+        map: fn(&str, u32, u32, QqApiResponse) -> Result<Page<T>>,
+    ) -> Result<Page<T>> {
+        let order = if api.param["order"] == 0 {
+            "time"
+        } else {
+            "hot"
+        };
+        let mut page = singer_window(limit, offset, |begin, size| {
+            let mut api = api.clone();
+            async move {
+                api.param["begin"] = json!(begin);
+                api.param["number"] = json!(size);
+                let response = self
+                    .client
+                    .request_android(std::slice::from_ref(&api))
+                    .await?
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| qq_data_error("QQ singer catalogue returned no response"))?;
+                map(mid, size, begin, response)
+            }
+        })
+        .await?;
+        page.pagination
+            .extensions
+            .insert("order".into(), json!(order));
+        Ok(page)
+    }
+
     pub(super) async fn read_filtered_artist_albums(
         &self,
         id: &str,
@@ -23,14 +97,14 @@ impl QqProvider {
         if let Some(kind) = filter.album_type {
             request_api.param["types"] = json!([kind]);
         }
-        let response = self
-            .client
-            .request_android(&[request_api])
-            .await?
-            .into_iter()
-            .next()
-            .ok_or_else(|| qq_data_error("QQ singer album request returned no response"))?;
-        map_qq_singer_albums(id.trim(), request.limit, request.offset, response)
+        self.read_singer_page(
+            id.trim(),
+            request.limit,
+            request.offset,
+            request_api,
+            map_qq_singer_albums,
+        )
+        .await
     }
     pub(super) async fn read_filtered_artist_videos(
         &self,
@@ -325,5 +399,45 @@ mod tests {
             parse_video_tags(&json!({"list":[{"id":0,"name":"全部"}]})).unwrap()[0].id,
             0
         );
+    }
+}
+
+#[cfg(test)]
+mod singer_window_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn singer_window_preserves_order_and_duplicates_across_the_thirty_row_cap() {
+        let mut calls = Vec::new();
+        let rows: Vec<_> = (0..88).map(|n| 100 - n / 3).collect();
+        for (offset, expected) in [(7, 50), (57, 31)] {
+            let page = singer_window(50, offset, |begin, size| {
+                calls.push((begin, size));
+                let end = (begin + size).min(rows.len() as u32);
+                let more = end < rows.len() as u32;
+                std::future::ready(Ok(Page {
+                    items: rows[begin as usize..end as usize].to_vec(),
+                    pagination: PageMeta {
+                        limit: size,
+                        offset: begin,
+                        total: Some(rows.len() as u64),
+                        next_offset: more.then_some(end),
+                        has_more: more,
+                        extensions: Default::default(),
+                    },
+                }))
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                page.items,
+                rows[offset as usize..(offset + expected) as usize]
+            );
+            assert_eq!(page.pagination.limit, 50);
+            assert_eq!(page.pagination.offset, offset);
+            assert_eq!(page.pagination.next_offset, (offset == 7).then_some(57));
+            assert_eq!(page.pagination.has_more, offset == 7);
+        }
+        assert_eq!(calls, [(7, 30), (37, 20), (57, 30), (87, 20)]);
     }
 }

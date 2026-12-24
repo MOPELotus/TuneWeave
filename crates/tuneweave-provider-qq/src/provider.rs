@@ -4916,14 +4916,14 @@ impl MusicProvider for QqProvider {
         } else {
             1
         });
-        let response = self
-            .client
-            .request_android(&[request_api])
-            .await?
-            .into_iter()
-            .next()
-            .ok_or_else(|| qq_data_error("QQ singer song request returned no response"))?;
-        map_qq_singer_songs(id.trim(), request.limit, request.offset, response)
+        self.read_singer_page(
+            id.trim(),
+            request.limit,
+            request.offset,
+            request_api,
+            map_qq_singer_songs,
+        )
+        .await
     }
 
     async fn artist_albums_filtered(
@@ -14495,7 +14495,7 @@ fn map_qq_singer_songs(
     let upstream_end = offset.checked_add(upstream_returned).ok_or_else(|| {
         qq_data_error("QQ singer song pagination exceeded the supported offset range")
     })?;
-    if u64::from(upstream_end) > data.total
+    if (upstream_returned > 0 && u64::from(upstream_end) > data.total)
         || (upstream_returned == 0 && u64::from(offset) < data.total)
     {
         return Err(qq_data_error(
@@ -14564,7 +14564,7 @@ fn map_qq_singer_albums(
     let upstream_end = offset.checked_add(upstream_returned).ok_or_else(|| {
         qq_data_error("QQ singer album pagination exceeded the supported offset range")
     })?;
-    if u64::from(upstream_end) > data.total
+    if (upstream_returned > 0 && u64::from(upstream_end) > data.total)
         || (upstream_returned == 0 && u64::from(offset) < data.total)
     {
         return Err(qq_data_error(
@@ -23020,6 +23020,30 @@ mod tests {
                 "begin": 7
             })
         );
+    }
+
+    #[test]
+    fn singer_empty_pages_after_the_end_keep_known_totals() {
+        let songs = map_qq_singer_songs(
+            "0025NhlN2yWrP4",
+            50,
+            100,
+            response(json!({"singerMid":"0025NhlN2yWrP4","totalNum":70,"songList":[]})),
+        )
+        .unwrap();
+        assert_eq!(songs.pagination.total, Some(70));
+        assert_eq!(songs.pagination.next_offset, None);
+        assert!(!songs.pagination.has_more);
+        let albums = map_qq_singer_albums(
+            "0025NhlN2yWrP4",
+            30,
+            60,
+            response(json!({"singerMid":"0025NhlN2yWrP4","total":43,"albumList":[]})),
+        )
+        .unwrap();
+        assert_eq!(albums.pagination.total, Some(43));
+        assert!(!albums.pagination.has_more);
+        assert_eq!(albums.pagination.next_offset, None);
     }
 
     #[test]
