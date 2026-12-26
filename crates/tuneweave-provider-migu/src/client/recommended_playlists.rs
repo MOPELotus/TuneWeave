@@ -71,7 +71,7 @@ fn parse(bytes: &[u8]) -> Result<Vec<Playlist>> {
             id,
             name: name.to_owned(),
             description: bounded_text(row["txt2"].as_str().unwrap_or_default(), 4000),
-            cover_url: row["img"].as_str().and_then(normalize_media_url),
+            cover_url: row["img"].as_str().and_then(playlist_image_url),
             creator: None,
             track_count: None,
             tags: Vec::new(),
@@ -90,6 +90,27 @@ fn parse(bytes: &[u8]) -> Result<Vec<Playlist>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn playlist_service_art_is_only_accepted_on_the_known_migu_image_path() {
+        let image = "https://d.musicapp.migu.cn/prod/playlist-service/playListimg/cover.jpg";
+        for (url, expected) in [
+            (image.to_owned(), Some(image)),
+            (image.replace("migu.cn", "migu.cn.invalid"), None),
+            (image.replace("https://", "https://user@"), None),
+            (image.replace("https://", "http://"), None),
+            (image.replace(".cn/", ".cn:8443/"), None),
+            (image.replace("playListimg", "other"), None),
+            (image.replace("cover.jpg", "../cover.jpg"), None),
+            (format!("{image}#fragment"), None),
+        ] {
+            let body = json!({"code":"000000","data":{"playLists":[
+                {"resType":"2021","resId":"42","txt":"Playlist","img":url}
+            ]}});
+            let playlists = parse(body.to_string().as_bytes()).unwrap();
+            assert_eq!(playlists[0].cover_url.as_deref(), expected, "{url}");
+        }
+    }
 
     #[test]
     fn playlist_square_skips_extras_and_duplicates_without_inventing_totals() {

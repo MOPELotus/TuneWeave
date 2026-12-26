@@ -165,7 +165,7 @@ pub(crate) fn parse_page(
         let cover_url = e
             .img_item
             .filter(|i| !i.img.is_empty())
-            .map(|i| normalize_media_url(&i.img).ok_or_else(invalid))
+            .map(|i| playlist_image_url(&i.img).ok_or_else(invalid))
             .transpose()?;
         items.push(Playlist {
             resource_ref: ResourceRef::new(Platform::Migu, id).map_err(|_| invalid())?,

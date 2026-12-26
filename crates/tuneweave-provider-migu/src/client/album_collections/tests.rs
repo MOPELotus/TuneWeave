@@ -14,6 +14,26 @@ pub(crate) fn entry(kind: AlbumKind, id: &str) -> serde_json::Value {
 fn parse(value: serde_json::Value) -> Result<CollectionPage> {
     parse_page(value.as_object().unwrap().clone(), "111")
 }
+
+#[test]
+fn collection_prefers_larger_album_art_and_still_checks_later_entries() {
+    let mut album = entry(AlbumKind::Ordinary, "77");
+    album["imgItems"] = json!([
+        {"img":null}, {"imgSizeType":"01","img":"/data/oss/small.webp"},
+        {"imgSizeType":"03","img":"/data/oss/large.webp"}
+    ]);
+    let page = parse(json!({"collections":[album]})).unwrap();
+    let CollectedAlbum::Ordinary(item) = &page.items[0] else {
+        panic!("expected an ordinary album")
+    };
+    assert_eq!(
+        item.cover_url.as_deref(),
+        Some("https://d.musicapp.migu.cn/data/oss/large.webp")
+    );
+    album["imgItems"][0]["img"] = json!("file:///bad");
+    album["imgItems"].as_array_mut().unwrap().rotate_left(1);
+    assert!(parse(json!({"collections":[album]})).is_err());
+}
 #[test]
 fn mixed_album_collection_keeps_same_id_resource_types_and_pairs_artists_without_inventing_purchases()
  {

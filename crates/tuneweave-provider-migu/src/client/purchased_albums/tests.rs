@@ -8,6 +8,25 @@ fn page(rows: serde_json::Value, more: bool) -> Result<AlbumPage> {
 }
 
 #[test]
+fn purchased_album_uses_the_same_large_cover_for_summary_and_details() {
+    let mut album = row("5");
+    album["imgItems"] = json!([
+        {"imgSizeType":"01","img":"/data/oss/small.webp"},
+        {"imgSizeType":"02","img":"/data/oss/medium.webp"}
+    ]);
+    let result = page(json!([album]), false).unwrap();
+    let item = &result.items[0];
+    assert_eq!(
+        item.cover_url.as_deref(),
+        Some("https://d.musicapp.migu.cn/data/oss/medium.webp")
+    );
+    assert_eq!(
+        item.digital_album.as_ref().unwrap().cover_url,
+        item.cover_url
+    );
+}
+
+#[test]
 fn purchased_albums_distinguish_resource_types_and_do_not_invent_current_entitlements() {
     let result = page(json!([row("2003"), row("5"), row("2003")]), false).unwrap();
     assert_eq!(result.items.len(), 3);

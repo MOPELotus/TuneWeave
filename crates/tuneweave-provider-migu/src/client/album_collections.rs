@@ -66,11 +66,7 @@ struct Entry {
     title: String,
     singer: Option<String>,
     singer_id: Option<String>,
-    img_items: Option<Vec<Image>>,
-}
-#[derive(Deserialize)]
-struct Image {
-    img: Option<String>,
+    img_items: Option<Vec<MiguImage>>,
 }
 #[derive(Deserialize)]
 struct Fields {
@@ -163,19 +159,8 @@ pub(crate) fn parse_page(
         };
         let name = text(&entry.title)?;
         let artists = artists(entry.singer.as_deref(), entry.singer_id.as_deref())?;
-        let images = entry.img_items.unwrap_or_default();
-        if images.len() > 64 {
-            return Err(invalid());
-        }
-        let mut cover_url = None;
-        for image in images {
-            if let Some(value) = image.img.filter(|v| !v.is_empty()) {
-                let normalized = super::albums::album_image_url(&value).ok_or_else(invalid)?;
-                if cover_url.is_none() {
-                    cover_url = Some(normalized);
-                }
-            }
-        }
+        let cover_url =
+            albums::account_album_cover(entry.img_items.as_deref().unwrap_or_default(), invalid)?;
         let resource_ref = ResourceRef::new(Platform::Migu, id).map_err(|_| invalid())?;
         let extensions = Extensions::from([
             ("backend".into(), json!("official_pc_album_collections")),

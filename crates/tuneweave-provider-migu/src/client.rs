@@ -352,8 +352,8 @@ struct MiguPlaylistInfo {
     music_list_id: String,
     publish_time: String,
     summary: String,
-    img_item: MiguImage,
-    original_img_url: String,
+    img_item: Option<MiguImage>,
+    original_img_url: Option<String>,
     owner_id: String,
     owner_name: String,
     music_num: Option<FlexibleU64>,
@@ -514,10 +514,23 @@ struct MiguResource {
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 struct MiguImage {
-    img_size_type: String,
-    img: String,
-    img_ori: String,
-    webp_img: String,
+    img_size_type: Option<String>,
+    img: Option<String>,
+    img_ori: Option<String>,
+    webp_img: Option<String>,
+}
+
+impl MiguImage {
+    fn candidates(&self) -> impl Iterator<Item = &str> {
+        [
+            self.img_ori.as_deref(),
+            self.img.as_deref(),
+            self.webp_img.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|url| !url.is_empty())
+    }
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -1592,8 +1605,7 @@ fn parse_playlist_detail_response(bytes: &[u8], requested_playlist_id: &str) -> 
         id: requested_playlist_id.to_owned(),
         name: name.to_owned(),
         description: bounded_text(&info.summary, 4_000),
-        cover_url: normalized_image(&info.img_item)
-            .or_else(|| normalize_media_url(&info.original_img_url)),
+        cover_url: playlist_cover(info.original_img_url.as_deref(), info.img_item.as_ref()),
         creator,
         track_count: info.music_num.as_ref().and_then(FlexibleU64::get),
         tags,
@@ -2803,7 +2815,7 @@ fn map_resource_album(resource: &MiguResource) -> Option<AlbumSummary> {
     let name = validated_name(&resource.album)?;
     let resource_ref = canonical_platform_id(&resource.album_id)
         .and_then(|id| ResourceRef::new(Platform::Migu, id.to_owned()).ok());
-    let cover_url = preferred_image(&resource.album_imgs);
+    let cover_url = preferred_image(resource.album_imgs.iter(), normalize_media_url);
     Some(AlbumSummary {
         resource_ref,
         name: name.to_owned(),
@@ -2811,22 +2823,43 @@ fn map_resource_album(resource: &MiguResource) -> Option<AlbumSummary> {
     })
 }
 
-fn preferred_image(images: &[MiguImage]) -> Option<String> {
-    ["03", "02", "01"]
-        .into_iter()
-        .find_map(|kind| {
-            images
-                .iter()
-                .find(|image| image.img_size_type == kind)
-                .and_then(normalized_image)
-        })
-        .or_else(|| images.iter().find_map(normalized_image))
+fn preferred_image<'a>(
+    images: impl Iterator<Item = &'a MiguImage> + Clone,
+    normalize: fn(&str) -> Option<String>,
+) -> Option<String> {
+    // Each size has an independent object ID. Prefer the largest known size,
+    // preserving upstream order within a size and for legacy unlabelled images.
+    for kind in ["03", "02", "01"] {
+        let mut candidates = images
+            .clone()
+            .filter(|image| image.img_size_type.as_deref() == Some(kind));
+        if let Some(url) = candidates.find_map(|image| image.candidates().find_map(normalize)) {
+            return Some(url);
+        }
+    }
+    images.flat_map(MiguImage::candidates).find_map(normalize)
 }
 
-fn normalized_image(image: &MiguImage) -> Option<String> {
-    [&image.webp_img, &image.img, &image.img_ori]
-        .into_iter()
-        .find_map(|value| normalize_media_url(value))
+fn playlist_cover(original: Option<&str>, image: Option<&MiguImage>) -> Option<String> {
+    original
+        .and_then(playlist_image_url)
+        .or_else(|| image?.candidates().find_map(playlist_image_url))
+}
+
+fn playlist_image_url(value: &str) -> Option<String> {
+    if let Some(url) = normalize_media_url(value) {
+        return Some(url);
+    }
+    let url = tuneweave_core::validate_upstream_media_url(value).ok()?;
+    let file = url
+        .path()
+        .strip_prefix("/prod/playlist-service/playListimg/")?;
+    (url.scheme() == "https"
+        && url.host_str() == Some(MEDIA_HOST)
+        && url.port().is_none()
+        && !file.is_empty()
+        && !file.contains('/'))
+    .then(|| value.to_owned())
 }
 
 fn parse_duration_text(value: &str) -> Result<Option<u64>> {
@@ -3686,6 +3719,44 @@ mod tests {
         );
     }
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn resource_art_checks_other_large_images_before_dropping_a_size() {
+        let resource = serde_json::from_value(json!({
+            "album":"Album", "albumImgs":[
+                {"imgSizeType":"03","img":"https://untrusted.example/image"},
+                {"imgSizeType":"02","img":"/data/oss/medium.webp"},
+                {"imgSizeType":"03","img":"/data/oss/large.webp"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(
+            map_resource_album(&resource).unwrap().cover_url.as_deref(),
+            Some("https://d.musicapp.migu.cn/data/oss/large.webp")
+        );
+    }
+
+    #[test]
+    fn playlist_art_prefers_the_original_and_falls_back_to_valid_same_item_fields() {
+        let original =
+            "https://d.musicapp.migu.cn/prod/playlist-service/playListimg/cover.jpg?signature=keep";
+        for (url, expected) in [
+            (original, original),
+            (
+                "https://untrusted.example/cover.jpg",
+                "https://d.musicapp.migu.cn/data/oss/full.png",
+            ),
+        ] {
+            let body = json!({"code":"000000","data":{
+                "resourceType":"2021", "musicListId":"123", "title":"Playlist",
+                "originalImgUrl":url,
+                "imgItem":{"webpImg":"/data/oss/small.webp","imgOri":"/data/oss/full.png"}
+            }});
+            let playlist =
+                parse_playlist_detail_response(body.to_string().as_bytes(), "123").unwrap();
+            assert_eq!(playlist.cover_url.as_deref(), Some(expected));
+        }
+    }
 
     const SEARCH_RESPONSE: &str = r#"{
       "code":"000000",

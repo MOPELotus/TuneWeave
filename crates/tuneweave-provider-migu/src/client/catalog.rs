@@ -75,7 +75,7 @@ struct CatalogPlaylist {
     music_num: Option<u64>,
     owner_id: Option<String>,
     owner_name: Option<String>,
-    img_item: Option<CatalogImage>,
+    img_item: Option<MiguImage>,
     original_img_url: Option<String>,
     publish_time: Option<String>,
 }
@@ -294,16 +294,7 @@ fn map_playlist(value: CatalogPlaylist) -> Result<Playlist> {
         id: id.to_owned(),
         name: name.to_owned(),
         description: String::new(),
-        cover_url: value
-            .original_img_url
-            .as_deref()
-            .and_then(normalize_media_url)
-            .or_else(|| {
-                value
-                    .img_item
-                    .as_ref()
-                    .and_then(|image| normalize_media_url(&image.img))
-            }),
+        cover_url: playlist_cover(value.original_img_url.as_deref(), value.img_item.as_ref()),
         creator,
         track_count: value.music_num,
         tags: Vec::new(),

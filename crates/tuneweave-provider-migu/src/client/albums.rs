@@ -66,7 +66,7 @@ pub(super) struct AlbumMetadata {
     singer_id: Option<String>,
     summary: Option<String>,
     #[serde(default)]
-    img_items: Vec<AlbumImage>,
+    img_items: Vec<MiguImage>,
     total_count: Option<FlexibleU64>,
     publish_date: Option<String>,
     publish_time: Option<String>,
@@ -89,17 +89,11 @@ pub(super) struct DigitalAlbumMetadata {
     singer_id: Option<String>,
     summary: Option<String>,
     #[serde(default)]
-    img_items: Vec<AlbumImage>,
+    img_items: Vec<MiguImage>,
     #[serde(default)]
-    img_item: Vec<AlbumImage>,
+    img_item: Vec<MiguImage>,
     total_count: Option<FlexibleU64>,
     publish_date: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct AlbumImage {
-    #[serde(default)]
-    img: String,
 }
 
 #[derive(Deserialize)]
@@ -315,7 +309,7 @@ pub(super) fn map_album_metadata(value: AlbumMetadata, backend: &str) -> Result<
         aliases,
         artists: album_artists(value.singer.as_deref(), value.singer_id.as_deref())?,
         description: description(value.summary)?,
-        cover_url: album_cover(&value.img_items)?,
+        cover_url: album_cover(&value.img_items, &[])?,
         published_at,
         track_count: optional_count(value.total_count.as_ref())?,
         company: optional_text(value.publish_company, 2048)?,
@@ -358,7 +352,7 @@ pub(super) fn map_digital_album_metadata(
         name: name.to_owned(),
         artists: album_artists(value.singer.as_deref(), value.singer_id.as_deref())?,
         description: description(value.summary)?,
-        cover_url: album_cover(&value.img_items)?.or(album_cover(&value.img_item)?),
+        cover_url: album_cover(&value.img_items, &value.img_item)?,
         published_at: publication_date(value.publish_date.as_deref())?,
         price: None,
         is_free: None,
@@ -432,12 +426,33 @@ fn optional_text(value: Option<String>, limit: usize) -> Result<Option<String>> 
         })
         .transpose()
 }
-fn album_cover(images: &[AlbumImage]) -> Result<Option<String>> {
-    if images.len() > 64 {
+fn album_cover(images: &[MiguImage], alternate: &[MiguImage]) -> Result<Option<String>> {
+    if images.len() > 64 || alternate.len() > 64 {
         return Err(migu_upstream_error("Migu album returned too many images"));
     }
-    Ok(images.iter().find_map(|image| album_image_url(&image.img)))
+    Ok(preferred_image(
+        images.iter().chain(alternate),
+        album_image_url,
+    ))
 }
+
+pub(super) fn account_album_cover(
+    images: &[MiguImage],
+    invalid: fn() -> TuneWeaveError,
+) -> Result<Option<String>> {
+    // Account pages require validation of all supplied images, even after
+    // finding a usable cover. Public catalogue results allow partial data.
+    if images.len() > 64
+        || images
+            .iter()
+            .flat_map(MiguImage::candidates)
+            .any(|url| album_image_url(url).is_none())
+    {
+        return Err(invalid());
+    }
+    Ok(preferred_image(images.iter(), album_image_url))
+}
+
 pub(super) fn album_image_url(value: &str) -> Option<String> {
     if let Some(url) = normalize_media_url(value) {
         return Some(url);

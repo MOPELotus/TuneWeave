@@ -26,11 +26,7 @@ struct Entry {
     title: Option<String>,
     singer: Option<String>,
     total_count: Option<Count>,
-    img_items: Option<Vec<Image>>,
-}
-#[derive(Deserialize)]
-struct Image {
-    img: Option<String>,
+    img_items: Option<Vec<MiguImage>>,
 }
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -107,19 +103,8 @@ fn map_item(row: Entry, uid: &str) -> Result<PurchasedAlbum> {
             _ => Err(invalid()),
         })
         .transpose()?;
-    let images = row.img_items.unwrap_or_default();
-    if images.len() > 64 {
-        return Err(invalid());
-    }
-    let mut cover_url = None;
-    for image in images {
-        if let Some(value) = image.img.filter(|v| !v.is_empty()) {
-            let url = super::albums::album_image_url(&value).ok_or_else(invalid)?;
-            if cover_url.is_none() {
-                cover_url = Some(url);
-            }
-        }
-    }
+    let cover_url =
+        albums::account_album_cover(row.img_items.as_deref().unwrap_or_default(), invalid)?;
     let reference = ResourceRef::new(Platform::Migu, &row.content_id).map_err(|_| invalid())?;
     let mut extensions = Extensions::from([
         ("backend".into(), json!(BACKEND)),

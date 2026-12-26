@@ -88,3 +88,50 @@ fn album_images_preserve_new_cdn_ports_paths_and_signatures() {
     let url = "https://new-cdn.example:8443/cover?signature=opaque";
     assert_eq!(album_image_url(url).as_deref(), Some(url));
 }
+
+#[test]
+fn album_covers_prefer_the_largest_valid_size_and_keep_source_order_for_ties() {
+    let high = "https://new-cdn.example:8443/large?signature=opaque";
+    let medium = "https://d.musicapp.migu.cn/data/oss/medium.webp";
+    let small = "https://d.musicapp.migu.cn/data/oss/small.webp";
+    let a = json!({"imgSizeType":"01","img":small});
+    let b = json!({"imgSizeType":"02","img":medium});
+    let c = json!({"imgSizeType":"03","img":high});
+    let bad = json!({"imgSizeType":"03","img":"file:///bad"});
+    for (images, expected) in [
+        (json!([a, b, c]), Some(high)),
+        (json!([b, bad, c, a]), Some(high)),
+        (json!([a, bad, b]), Some(medium)),
+        (json!([bad, a, {"imgSizeType":"02"}]), Some(small)),
+        (json!([bad, {"img":medium}, {"img":small}]), Some(medium)),
+        (json!([bad]), None),
+    ] {
+        let album = serde_json::from_value(json!({
+            "resourceType":"2003","albumId":"77","title":"Album","imgItems":images
+        }))
+        .unwrap();
+        let mapped = map_album_metadata(album, "test").unwrap();
+        assert_eq!(mapped.cover_url.as_deref(), expected, "{images}");
+    }
+}
+
+#[test]
+fn digital_album_ranks_both_image_lists_and_bounds_each_one() {
+    let album = |items, item| {
+        let value = serde_json::from_value(json!({
+            "resourceType":"5", "contentId":"77", "title":"Album",
+            "imgItems":items, "imgItem":item
+        }))
+        .unwrap();
+        map_digital_album_metadata(value, "test")
+    };
+    let small = json!([{"imgSizeType":"01","img":"/data/oss/small.webp"}]);
+    let large = json!([{"imgSizeType":"03","img":"/data/oss/large.webp"}]);
+    let oversized = json!(vec![json!({}); 65]);
+    assert_eq!(
+        album(small, large.clone()).unwrap().cover_url.as_deref(),
+        Some("https://d.musicapp.migu.cn/data/oss/large.webp")
+    );
+    assert!(album(large.clone(), oversized.clone()).is_err());
+    assert!(album(oversized, large).is_err());
+}
