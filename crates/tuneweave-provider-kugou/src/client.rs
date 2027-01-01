@@ -50,6 +50,7 @@ mod discovery;
 mod dto;
 mod openapi;
 pub(crate) mod personal;
+mod playlist_share;
 pub(crate) mod search_default;
 pub(crate) mod search_suggestions;
 pub(crate) mod video_streams;
@@ -971,27 +972,6 @@ struct PlaylistCollectionIdentity<'a> {
     global_collection_id: &'a str,
 }
 
-#[derive(Serialize)]
-struct PlaylistTracksQuery<'a> {
-    dfid: &'a str,
-    mid: &'a str,
-    uuid: &'static str,
-    appid: u16,
-    clientver: u32,
-    clienttime: u64,
-    signature: String,
-    area_code: u8,
-    begin_idx: u32,
-    plat: u8,
-    #[serde(rename = "type")]
-    resource_type: u8,
-    mode: u8,
-    personal_switch: u8,
-    extend_fields: &'static str,
-    pagesize: u32,
-    global_collection_id: &'a str,
-}
-
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct PlaylistDetailEnvelope {
@@ -1481,55 +1461,91 @@ impl KugouClient {
     ) -> Result<Page<Track>> {
         let collection_id = validate_collection_id(collection_id)?;
         validate_public_playlist_page(request)?;
+        let result = self
+            .public_playlist_page(
+                "global_collection_id",
+                collection_id,
+                request.offset,
+                request.limit,
+                |bytes| {
+                    parse_playlist_tracks_response(
+                        bytes,
+                        collection_id,
+                        request.offset,
+                        request.limit,
+                    )
+                },
+            )
+            .await;
+        // Large offsets can elicit a generic parameter error instead of an empty
+        // page. Confirm the collection and its size before treating it as EOF.
+        if request.offset > 0
+            && matches!(&result, Err(e) if e.details["error_code"] == 20010)
+            && let Ok(playlist) = self.playlist_detail(collection_id).await
+            && let Some(total) = playlist.track_count
+            && u64::from(request.offset) >= total
+        {
+            return Ok(Page {
+                items: vec![],
+                pagination: PageMeta {
+                    limit: request.limit,
+                    offset: request.offset,
+                    total: Some(total),
+                    has_more: false,
+                    next_offset: None,
+                    extensions: Extensions::from([(
+                        "collection_id".to_owned(),
+                        json!(collection_id),
+                    )]),
+                },
+            });
+        }
+        result
+    }
+
+    async fn public_playlist_page<T>(
+        &self,
+        field: &'static str,
+        id: &str,
+        offset: u32,
+        limit: u32,
+        parse: impl FnOnce(&[u8]) -> Result<T>,
+    ) -> Result<T> {
         let identity = self.registered_device().await?;
         let clienttime = unix_seconds_now();
-        let parameters = BTreeMap::from([
+        let mut parameters = BTreeMap::from([
             ("appid", ANDROID_APP_ID.to_string()),
             ("area_code", "1".to_owned()),
-            ("begin_idx", request.offset.to_string()),
+            ("begin_idx", offset.to_string()),
             ("clienttime", clienttime.to_string()),
             ("clientver", ANDROID_CLIENT_VERSION.to_string()),
             ("dfid", identity.dfid().to_owned()),
             ("extend_fields", "abtags,hot_cmt,popularization".to_owned()),
-            ("global_collection_id", collection_id.to_owned()),
+            (field, id.to_owned()),
             ("mid", identity.mid.clone()),
             ("mode", "1".to_owned()),
-            ("pagesize", request.limit.to_string()),
+            ("pagesize", limit.to_string()),
             ("personal_switch", "1".to_owned()),
             ("plat", "1".to_owned()),
             ("type", "1".to_owned()),
             ("uuid", "-".to_owned()),
         ]);
-        let query = PlaylistTracksQuery {
-            dfid: identity.dfid(),
-            mid: &identity.mid,
-            uuid: "-",
-            appid: ANDROID_APP_ID,
-            clientver: ANDROID_CLIENT_VERSION,
-            clienttime,
-            signature: android_signature_for_parameters(&parameters, &[]),
-            area_code: 1,
-            begin_idx: request.offset,
-            plat: 1,
-            resource_type: 1,
-            mode: 1,
-            personal_switch: 1,
-            extend_fields: "abtags,hot_cmt,popularization",
-            pagesize: request.limit,
-            global_collection_id: collection_id,
-        };
+        parameters.insert(
+            "signature",
+            android_signature_for_parameters(&parameters, &[]),
+        );
         let started = Instant::now();
         let mut http_status = None;
         let outcome = async {
             let response = self
                 .android_get(PLAYLIST_TRACKS_ENDPOINT, clienttime, &identity)
-                .query(&query)
+                .query(&parameters)
                 .send()
                 .await
                 .map_err(kugou_network_error)?;
             http_status = Some(response.status());
             let bytes = read_bounded_response(response, "KuGou playlist tracks").await?;
-            parse_playlist_tracks_response(&bytes, collection_id, request.offset, request.limit)
+            parse(&bytes)
         }
         .await;
         self.log_upstream_request(
@@ -2490,12 +2506,7 @@ fn validate_playlist_identity(info: &KugouPlaylistInfo, collection_id: &str) -> 
     Ok(())
 }
 
-fn parse_playlist_tracks_response(
-    bytes: &[u8],
-    collection_id: &str,
-    offset: u32,
-    limit: u32,
-) -> Result<Page<Track>> {
+fn playlist_track_data(bytes: &[u8]) -> Result<KugouPlaylistTrackData> {
     let envelope: PlaylistTracksEnvelope = serde_json::from_slice(bytes).map_err(|error| {
         kugou_upstream_error("KuGou playlist tracks returned malformed JSON").with_source(&error)
     })?;
@@ -2510,9 +2521,18 @@ fn parse_playlist_tracks_response(
         error.details["error_code"] = json!(envelope.error_code);
         return Err(error);
     }
-    let data = envelope
+    envelope
         .data
-        .ok_or_else(|| kugou_upstream_error("KuGou playlist tracks omitted data"))?;
+        .ok_or_else(|| kugou_upstream_error("KuGou playlist tracks omitted data"))
+}
+
+fn parse_playlist_tracks_response(
+    bytes: &[u8],
+    collection_id: &str,
+    offset: u32,
+    limit: u32,
+) -> Result<Page<Track>> {
+    let data = playlist_track_data(bytes)?;
     let returned_offset = data
         .begin_idx
         .as_ref()
@@ -2528,7 +2548,10 @@ fn parse_playlist_tracks_response(
         .as_ref()
         .and_then(FlexibleInteger::as_u64)
         .ok_or_else(|| kugou_upstream_error("KuGou playlist tracks omitted count"))?;
-    if returned_offset != u64::from(offset) || returned_limit != u64::from(limit) {
+    if returned_offset != u64::from(offset)
+        || returned_limit > u64::from(limit)
+        || (returned_limit == 0 && !data.songs.is_empty())
+    {
         return Err(
             kugou_upstream_error("KuGou playlist tracks returned mismatched pagination")
                 .with_details(json!({
@@ -2551,7 +2574,7 @@ fn parse_playlist_tracks_response(
             ));
         }
     }
-    if data.songs.len() > usize::try_from(limit).unwrap_or(usize::MAX) {
+    if data.songs.len() > usize::try_from(returned_limit).unwrap_or(usize::MAX) {
         return Err(kugou_upstream_error(
             "KuGou playlist tracks exceeded the requested page size",
         ));
@@ -2559,7 +2582,9 @@ fn parse_playlist_tracks_response(
     let end = u64::from(offset)
         .checked_add(u64::try_from(data.songs.len()).unwrap_or(u64::MAX))
         .ok_or_else(|| kugou_upstream_error("KuGou playlist pagination overflowed"))?;
-    if end > total || (u64::from(offset) < total && data.songs.is_empty()) {
+    if (!data.songs.is_empty() && end > total)
+        || (u64::from(offset) < total && data.songs.is_empty())
+    {
         return Err(kugou_upstream_error(
             "KuGou playlist tracks returned a non-progressing or out-of-range page",
         )

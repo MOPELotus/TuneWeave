@@ -766,10 +766,11 @@ Uni Playlist 端点位于 `/v1/uni/*`，服务端歌单也可通过统一 `/v1/p
 
 ## 酷狗公开扩展查询
 
-`POST /v1/extensions/kugou/api` 接受操作名和参数，例如 `{"operation":"album_audios","data":{"id":"960399","page":1,"limit":20}}`。公开查询不接受账户、凭据或目标 URL。响应的 `data` 保留平台业务包络。ID 可用十进制字符串或正整数，分页从第 1 页开始，默认 20 条，单页 1–100 条。
+`POST /v1/extensions/kugou/api` 接受操作名和参数，例如 `{"operation":"album_audios","data":{"id":"960399","page":1,"limit":20}}`。公开查询不接受账户或凭据。只有 `playlist_share` 接受酷狗官方歌单链接，返回统一歌单对象。其他操作的 `data` 保留平台业务包络。ID 可用十进制字符串或正整数，分页从第 1 页开始，默认 20 条，单页 1–100 条。
 
 | operation | data 参数 |
 |---|---|
+| `playlist_share` | `url` 为酷狗歌单分享链接，例如 `https://www.kugou.com/yy/special/single/7622281.html`。将响应的 `data.ref` 传给 `GET /v1/playlists/{ref}/tracks`，按 `meta.pagination.next_offset` 翻页 |
 | `album_audios` | 专辑 `id`，可选 `page`、`limit`。返回专辑资料和曲目 |
 | `artist_info`、`artist_profile`、`artist_words` | 歌手 `id`，分别读取听众及简介、主页资料、歌曲热词 |
 | `artist_word_songs` | 歌手 `id` 和 `word`，可选 `page`、`limit` |

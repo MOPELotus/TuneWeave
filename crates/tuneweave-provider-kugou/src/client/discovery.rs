@@ -290,6 +290,9 @@ const RANK_HOST: &str = "m.comment.service.kugou.com";
 
 impl KugouClient {
     pub(crate) async fn discovery(&self, request: &PlatformApiRequest) -> Result<Value> {
+        if request.uri == "playlist_share" {
+            return self.resolve_playlist_share(request).await;
+        }
         let mut r = Request::build(request)?;
         // The public ranking service uses HTTP. Never forward a stored device or session.
         let device = if r.host == RANK_HOST {
