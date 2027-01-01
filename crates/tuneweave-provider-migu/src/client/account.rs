@@ -28,6 +28,8 @@ enum Operation<'a> {
     AlbumCollections(u32),
     AlbumCollectionMetadata(AlbumKind, &'a str),
     PlaylistWrite(super::playlist_write::Write<'a>),
+    CuratedPlaylists,
+    CloudList(u32),
     PurchasedTracks,
     PurchasedAlbums(u32, u64),
 }
@@ -55,6 +57,8 @@ impl Operation<'_> {
             Self::AlbumCollectionMetadata(kind, _) => kind.account_detail_path(),
             Self::PlaylistWrite(write) => write.path(),
             Self::PurchasedTracks => "/MIGUM3.0/strategy/song-ordered/v2.0",
+            Self::CuratedPlaylists => "/bmw/playlist-square/curated-playlist/v1.0",
+            Self::CloudList(_) => "/MIGUM3.0/user/cloud/music/list/v2.0",
             Self::PurchasedAlbums(..) => "/strategy/album-subscription/list/v1.0",
         }
     }
@@ -88,6 +92,8 @@ impl Operation<'_> {
             Self::AlbumCollectionMetadata(_, _) => "account_collection_album_title",
             Self::PlaylistWrite(write) => write.name(),
             Self::PurchasedTracks => "account_purchased_track_ids",
+            Self::CuratedPlaylists => "account_curated_playlists",
+            Self::CloudList(_) => "account_cloud_list",
             Self::PurchasedAlbums(..) => "account_purchased_albums",
         }
     }
@@ -107,6 +113,8 @@ impl Operation<'_> {
             | Self::AlbumCollections(_)
             | Self::AlbumCollectionMetadata(..)
             | Self::PlaylistWrite(_)
+            | Self::CuratedPlaylists
+            | Self::CloudList(_)
             | Self::PurchasedTracks
             | Self::PurchasedAlbums(..) => "app.c.nf.migu.cn",
             _ => HOST,
@@ -144,6 +152,8 @@ fn parse_envelope(operation: Operation<'_>, body: &[u8], token: &str) -> Result<
             | Operation::AlbumCollections(_)
             | Operation::AlbumCollectionMetadata(..)
             | Operation::PlaylistWrite(_)
+            | Operation::CuratedPlaylists
+            | Operation::CloudList(_)
             | Operation::PurchasedTracks
             | Operation::PurchasedAlbums(..) => envelope.code == "290001",
             Operation::Check | Operation::Logout => envelope.code == "850001",
@@ -266,6 +276,12 @@ impl MiguClient {
                 .as_ref()
                 .map_or(Ok(url), |origin| origin.join(operation.path()))
                 .map_err(|_| migu_upstream_error("Invalid Migu session test endpoint"))?;
+            let mut url = url;
+            if let Operation::CloudList(start) = operation {
+                url.query_pairs_mut()
+                    .append_pair("start", &start.to_string())
+                    .append_pair("type", "0");
+            }
             let (channel, referer) = if matches!(operation, Operation::Library(..)) {
                 ("014021I", "https://m.music.migu.cn/")
             } else if matches!(
@@ -286,13 +302,16 @@ impl MiguClient {
                     } else {
                         reqwest::Method::GET
                     },
-                    url,
+                    url.clone(),
                 )
                 .header(ACCEPT, "application/json")
                 .header(REFERER, referer);
             if matches!(
                 operation,
-                Operation::PurchasedTracks | Operation::PlaylistWrite(_)
+                Operation::PurchasedTracks
+                    | Operation::PlaylistWrite(_)
+                    | Operation::CuratedPlaylists
+                    | Operation::CloudList(_)
             ) {
                 // These official account endpoints use the PACM cookie transport.
                 // The native client's global token is a different credential.
@@ -390,6 +409,30 @@ impl MiguClient {
                     request = request.query(&[(kind.parameter(), id)]);
                 }
                 Operation::PlaylistWrite(write) => request = write.request(request),
+                Operation::CuratedPlaylists => {
+                    request = request
+                        .header("channel", "0146931")
+                        .header("version", "8.9.0");
+                }
+                Operation::CloudList(_) => {
+                    // Use the signed Android query with the PACM cookie, not a native token.
+                    use super::native_http::{native_device_ce, request_signature, timestamp};
+                    let timestamp = timestamp()?;
+                    let ce = native_device_ce(&self.music_device.identity()?, None);
+                    let signature = request_signature(&url, &ce, &timestamp, &[]);
+                    let mut context = reqwest::header::HeaderValue::from_str(&ce)
+                        .map_err(|_| migu_upstream_error("Migu cloud context is invalid"))?;
+                    context.set_sensitive(true);
+                    request = request
+                        .header("channel", "0146931")
+                        .header("version", "7.41.13")
+                        .header("ua", "Android_migu")
+                        .header("pkgName", "cmccwm.mobilemusic")
+                        .header("signVersion", "V005")
+                        .header("ce", context)
+                        .header("timestamp", timestamp)
+                        .header("sign", signature);
+                }
                 Operation::PurchasedAlbums(page, _) => {
                     request = request
                         .query(&[
@@ -445,7 +488,10 @@ impl MiguClient {
                 maximum
             } else if matches!(
                 operation,
-                Operation::PlaylistTracks(..) | Operation::PurchasedTracks
+                Operation::PlaylistTracks(..)
+                    | Operation::PurchasedTracks
+                    | Operation::CuratedPlaylists
+                    | Operation::CloudList(_)
             ) {
                 1_048_576
             } else if matches!(
@@ -536,6 +582,22 @@ impl MiguClient {
                     .unwrap_or_else(|| token.to_owned()),
                 data: parse(data, bytes.len()),
             })
+        })
+        .await
+    }
+
+    pub(crate) async fn account_catalog(
+        &self,
+        token: &str,
+        uid: &str,
+        cloud_start: Option<u32>,
+    ) -> Result<AccountData<serde_json::Value>> {
+        let operation = cloud_start.map_or(Operation::CuratedPlaylists, Operation::CloudList);
+        self.account_playlist_read(operation, token, uid, |data| {
+            if !data.is_array() && !data.is_object() {
+                return Err(migu_upstream_error("Migu account catalog has invalid data"));
+            }
+            Ok(data)
         })
         .await
     }

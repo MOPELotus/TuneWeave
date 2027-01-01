@@ -1850,6 +1850,24 @@ pub trait MusicProvider: Send + Sync {
         ))
     }
 
+    async fn migu_curated_playlists(&self, _account: Option<&str>) -> Result<serde_json::Value> {
+        Err(TuneWeaveError::unsupported(
+            self.platform(),
+            Capability::AccountPlaylists,
+        ))
+    }
+
+    async fn migu_cloud_list(
+        &self,
+        _account: Option<&str>,
+        _start: u32,
+    ) -> Result<serde_json::Value> {
+        Err(TuneWeaveError::unsupported(
+            self.platform(),
+            Capability::AccountCloudRead,
+        ))
+    }
+
     async fn migu_song_identifiers(&self, _song_id: &str) -> Result<crate::MiguSongIdentifiers> {
         Err(TuneWeaveError::unsupported(
             self.platform(),

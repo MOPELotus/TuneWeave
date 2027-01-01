@@ -11,14 +11,25 @@ pub(crate) enum CatalogKind {
     Playlist,
     Artist,
     Album,
+    PcArtist,
+    PcAlbum,
 }
 
 impl CatalogKind {
+    fn host(self) -> &'static str {
+        match self {
+            Self::PcArtist | Self::PcAlbum => "app.u.nf.migu.cn",
+            _ => "app.c.nf.migu.cn",
+        }
+    }
+
     fn path(self) -> &'static str {
         match self {
             Self::Playlist => "/bmw/search/music-list/v1.0",
             Self::Artist => "/bmw/search/singer/v2.0",
             Self::Album => "/bmw/search/album/v1.0",
+            Self::PcArtist => "/pc/resource/search/singer/v1.0",
+            Self::PcAlbum => "/pc/bmw/album/search/v1.0",
         }
     }
     pub(crate) fn backend(self) -> &'static str {
@@ -26,6 +37,8 @@ impl CatalogKind {
             Self::Playlist => "bmw_music_list_search_v1",
             Self::Artist => "bmw_singer_search_v2",
             Self::Album => "bmw_album_search_v1",
+            Self::PcArtist => "pc_resource_search_singer_v1",
+            Self::PcAlbum => "pc_bmw_album_search_v1",
         }
     }
 }
@@ -33,16 +46,17 @@ impl CatalogKind {
 pub(crate) struct CatalogPage {
     pub items: Vec<SearchItem>,
     pub has_next: bool,
+    pub total: Option<u64>,
     pub sequence: Option<String>,
     pub conditions: Vec<MiguSearchCondition>,
 }
 
 #[derive(Deserialize)]
-struct CatalogEnvelope {
+struct CatalogEnvelope<T> {
     code: String,
     #[serde(flatten)]
     message: MiguBusinessMessage,
-    data: Option<CatalogData>,
+    data: Option<T>,
 }
 
 #[derive(Deserialize)]
@@ -118,46 +132,51 @@ impl MiguClient {
     ) -> Result<CatalogPage> {
         let started = Instant::now();
         let mut http_status = None;
-        let outcome =
-            async {
-                let url = self.catalog_url(kind)?;
-                let mut request = self.http.get(url).header(ACCEPT, "application/json").query(
-                    &MiguSearchRequest {
-                        page_no: page,
-                        text: keyword,
-                    },
-                );
-                if matches!(kind, CatalogKind::Playlist | CatalogKind::Album) {
-                    request = request.query(&[("typeOrder", "0")]);
-                }
-                let response = request.send().await.map_err(migu_network_error)?;
-                http_status = Some(response.status());
-                if response.status().is_success()
-                    && response
-                        .headers()
-                        .get(reqwest::header::CONTENT_TYPE)
-                        .is_some_and(|value| {
-                            value.to_str().map_or(true, |value| {
-                                !value
-                                    .split(';')
-                                    .next()
-                                    .unwrap_or_default()
-                                    .trim()
-                                    .eq_ignore_ascii_case("application/json")
-                            })
-                        })
-                {
-                    return Err(migu_upstream_error(
-                        "Migu catalogue returned an unexpected content type",
-                    ));
-                }
-                let bytes = read_bounded_response(response, "Migu catalogue search").await?;
-                parse_catalog_response(kind, &bytes)
+        let outcome = async {
+            let url = self.catalog_url(kind)?;
+            let request = self.http.get(url).header(ACCEPT, "application/json");
+            let mut request = if matches!(kind, CatalogKind::PcArtist) {
+                request.query(&[("text", keyword)])
+            } else {
+                request.query(&MiguSearchRequest {
+                    page_no: page,
+                    text: keyword,
+                })
+            };
+            if matches!(kind, CatalogKind::Playlist | CatalogKind::Album) {
+                request = request.query(&[("typeOrder", "0")]);
             }
-            .await;
+            let response = request.send().await.map_err(migu_network_error)?;
+            http_status = Some(response.status());
+            if response.status().is_success()
+                && response
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .is_some_and(|value| {
+                        value.to_str().map_or(true, |value| {
+                            !value
+                                .split(';')
+                                .next()
+                                .unwrap_or_default()
+                                .trim()
+                                .eq_ignore_ascii_case("application/json")
+                        })
+                    })
+            {
+                return Err(migu_upstream_error(
+                    "Migu catalogue returned an unexpected content type",
+                ));
+            }
+            let bytes = read_bounded_response(response, "Migu catalogue search").await?;
+            match kind {
+                CatalogKind::PcArtist | CatalogKind::PcAlbum => parse_pc_page(kind, page, &bytes),
+                _ => parse_catalog_response(kind, &bytes),
+            }
+        }
+        .await;
         self.log_upstream_request(
             "search_catalog",
-            "app.c.nf.migu.cn",
+            kind.host(),
             kind.path(),
             http_status,
             started,
@@ -173,13 +192,13 @@ impl MiguClient {
                 .join(kind.path())
                 .map_err(|_| migu_upstream_error("Invalid test catalogue endpoint"));
         }
-        Url::parse(&format!("https://app.c.nf.migu.cn{}", kind.path()))
+        Url::parse(&format!("https://{}{}", kind.host(), kind.path()))
             .map_err(|_| migu_upstream_error("Migu catalogue endpoint is invalid"))
     }
 }
 
-fn parse_catalog_response(kind: CatalogKind, bytes: &[u8]) -> Result<CatalogPage> {
-    let envelope: CatalogEnvelope = serde_json::from_slice(bytes).map_err(|json_cause| {
+fn catalog_data<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
+    let envelope: CatalogEnvelope<T> = serde_json::from_slice(bytes).map_err(|json_cause| {
         let mapped = migu_upstream_error("Migu catalogue returned malformed data");
         mapped.with_json_source(&json_cause)
     })?;
@@ -190,9 +209,58 @@ fn parse_catalog_response(kind: CatalogKind, bytes: &[u8]) -> Result<CatalogPage
             envelope.message.text(),
         ));
     }
-    let data = envelope
+    envelope
         .data
-        .ok_or_else(|| migu_upstream_error("Migu catalogue omitted data"))?;
+        .ok_or_else(|| migu_upstream_error("Migu catalogue omitted data"))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PcAlbumData {
+    total_count: FlexibleU64,
+    #[serde(default)]
+    result: Vec<super::albums::PcAlbum>,
+}
+
+fn parse_pc_page(kind: CatalogKind, page: u32, bytes: &[u8]) -> Result<CatalogPage> {
+    let (items, total, has_next) = match kind {
+        CatalogKind::PcArtist => {
+            let artists: Vec<CatalogArtist> = catalog_data(bytes)?;
+            let total = artists.len() as u64;
+            let items = artists
+                .into_iter()
+                .map(|artist| map_artist(artist, kind.backend()).map(SearchItem::Artist))
+                .collect::<Result<Vec<_>>>()?;
+            (items, total, false)
+        }
+        CatalogKind::PcAlbum => {
+            let data: PcAlbumData = catalog_data(bytes)?;
+            let total = data.total_count.get().ok_or_else(|| {
+                migu_upstream_error("Migu PC album search returned an invalid count")
+            })?;
+            let count = data.result.len();
+            let end = u64::from(page) * PAGE_SIZE as u64;
+            let has_next = count == PAGE_SIZE && end < total;
+            let items = data
+                .result
+                .into_iter()
+                .map(|album| album.into_search_item(kind.backend()))
+                .collect::<Result<Vec<_>>>()?;
+            (items, total, has_next)
+        }
+        _ => unreachable!("PC catalogues only"),
+    };
+    Ok(CatalogPage {
+        items,
+        total: Some(total),
+        has_next,
+        sequence: None,
+        conditions: Vec::new(),
+    })
+}
+
+fn parse_catalog_response(kind: CatalogKind, bytes: &[u8]) -> Result<CatalogPage> {
+    let data: CatalogData = catalog_data(bytes)?;
     if data.items.len() > PAGE_SIZE || (data.has_next && data.items.len() != PAGE_SIZE) {
         return Err(migu_upstream_error(
             "Migu catalogue page size contradicts its continuation",
@@ -207,7 +275,7 @@ fn parse_catalog_response(kind: CatalogKind, bytes: &[u8]) -> Result<CatalogPage
                     map_playlist(playlist).map(SearchItem::Playlist)
                 }
                 (CatalogKind::Artist, None, Some(artist), None, None) => {
-                    map_artist(artist).map(SearchItem::Artist)
+                    map_artist(artist, kind.backend()).map(SearchItem::Artist)
                 }
                 (CatalogKind::Album, None, None, Some(album), None) => {
                     map_album_metadata(album, kind.backend()).map(SearchItem::Album)
@@ -224,6 +292,7 @@ fn parse_catalog_response(kind: CatalogKind, bytes: &[u8]) -> Result<CatalogPage
     Ok(CatalogPage {
         items,
         has_next: data.has_next,
+        total: None,
         sequence: nonempty(&data.seq).map(|value| bounded_text(value, 512)),
         conditions: bounded_conditions(data.conditions),
     })
@@ -305,7 +374,7 @@ fn map_playlist(value: CatalogPlaylist) -> Result<Playlist> {
     })
 }
 
-fn map_artist(value: CatalogArtist) -> Result<Artist> {
+fn map_artist(value: CatalogArtist, backend: &str) -> Result<Artist> {
     if value.resource_type != "2002" {
         return Err(migu_upstream_error(
             "Migu artist search returned the wrong resource type",
@@ -345,7 +414,7 @@ fn map_artist(value: CatalogArtist) -> Result<Artist> {
         video_count: None,
         identities: Vec::new(),
         extensions: Extensions::from([
-            ("backend".to_owned(), json!(CatalogKind::Artist.backend())),
+            ("backend".to_owned(), json!(backend)),
             ("resource_type".to_owned(), json!(value.resource_type)),
         ]),
     })

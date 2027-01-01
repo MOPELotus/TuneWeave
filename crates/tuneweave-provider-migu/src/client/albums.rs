@@ -56,7 +56,7 @@ struct Envelope<T> {
     data: Option<T>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct AlbumMetadata {
     resource_type: String,
@@ -77,7 +77,7 @@ pub(super) struct AlbumMetadata {
     language: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct DigitalAlbumMetadata {
     resource_type: String,
@@ -266,6 +266,57 @@ impl MiguClient {
             total,
             has_more,
         })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PcAlbum {
+    resource_type: String,
+    id: String,
+    name: String,
+    singer: Option<String>,
+    publish_date: Option<String>,
+    #[serde(default)]
+    img_items: Vec<MiguImage>,
+    album_alias_name: Option<String>,
+}
+
+impl PcAlbum {
+    pub(super) fn into_search_item(self, backend: &str) -> Result<tuneweave_core::SearchItem> {
+        use tuneweave_core::SearchItem;
+        match self.resource_type.as_str() {
+            "2003" => map_album_metadata(
+                AlbumMetadata {
+                    resource_type: self.resource_type,
+                    album_id: self.id,
+                    title: self.name,
+                    singer: self.singer,
+                    publish_date: self.publish_date,
+                    img_items: self.img_items,
+                    album_alias_name: self.album_alias_name,
+                    ..Default::default()
+                },
+                backend,
+            )
+            .map(SearchItem::Album),
+            "5" => map_digital_album_metadata(
+                DigitalAlbumMetadata {
+                    resource_type: self.resource_type,
+                    content_id: self.id,
+                    title: self.name,
+                    singer: self.singer,
+                    publish_date: self.publish_date,
+                    img_items: self.img_items,
+                    ..Default::default()
+                },
+                backend,
+            )
+            .map(SearchItem::DigitalAlbum),
+            _ => Err(migu_upstream_error(
+                "Migu PC album search returned an incompatible resource",
+            )),
+        }
     }
 }
 

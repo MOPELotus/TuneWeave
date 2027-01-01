@@ -18,6 +18,7 @@ use tuneweave_core::{
 use crate::client::{MiguClient, MiguConfig, MiguSearchCondition};
 
 mod account_avatar;
+mod account_catalog;
 mod account_download;
 mod account_media;
 mod account_playlists;
@@ -827,6 +828,18 @@ impl MusicProvider for MiguProvider {
         self.read_album_tracks(id, request, true).await
     }
 
+    async fn migu_curated_playlists(&self, account: Option<&str>) -> Result<serde_json::Value> {
+        self.read_account_catalog(account, None).await
+    }
+
+    async fn migu_cloud_list(
+        &self,
+        account: Option<&str>,
+        start: u32,
+    ) -> Result<serde_json::Value> {
+        self.read_account_catalog(account, Some(start)).await
+    }
+
     async fn migu_song_identifiers(
         &self,
         song_id: &str,
@@ -1106,9 +1119,12 @@ fn validate_search_query(query: &SearchQuery) -> Result<()> {
 }
 
 fn validate_public_search_options(query: &SearchQuery) -> Result<()> {
-    if query.variant != SearchVariant::Default {
+    if query.variant != SearchVariant::Default
+        && !(query.variant == SearchVariant::Modern
+            && matches!(query.kind, SearchKind::Artist | SearchKind::Album))
+    {
         return Err(migu_invalid_request(
-            "Migu public search only supports the default backend",
+            "Migu public search supports default, plus modern for artists and albums",
         ));
     }
     if query.account.is_some() {

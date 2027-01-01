@@ -1567,6 +1567,11 @@ pub fn build_router(state: AppState) -> Router {
             get(netease_check_token_v3).post(netease_check_token_v3_refresh),
         )
         .route(
+            "/extensions/migu/curated-playlists",
+            get(migu_curated_playlists),
+        )
+        .route("/extensions/migu/cloud-list", get(migu_cloud_list))
+        .route(
             "/extensions/migu/song-identifiers",
             get(migu_identifiers::identifiers),
         )
@@ -17966,6 +17971,58 @@ async fn netease_annual_report(
     Ok(Json(access.response(data, Platform::Netease)))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MiguCuratedQuery {
+    account: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MiguCloudQuery {
+    account: Option<String>,
+    #[serde(default)]
+    start: u32,
+}
+
+async fn migu_curated_playlists(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    params: Result<Query<MiguCuratedQuery>, QueryRejection>,
+) -> Result<Json<ApiResponse<Value>>, ApiError> {
+    let params = query_params(params)?;
+    let access = CallerCredentialSet::from_headers(&headers, &state)?.select_provider(
+        &state,
+        Platform::Migu,
+        params.account.as_deref(),
+        AccountSelection::Default,
+    )?;
+    let data = access
+        .provider
+        .migu_curated_playlists(access.provider_account.as_deref())
+        .await?;
+    Ok(Json(access.response(data, Platform::Migu)))
+}
+
+async fn migu_cloud_list(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    params: Result<Query<MiguCloudQuery>, QueryRejection>,
+) -> Result<Json<ApiResponse<Value>>, ApiError> {
+    let params = query_params(params)?;
+    let access = CallerCredentialSet::from_headers(&headers, &state)?.select_provider(
+        &state,
+        Platform::Migu,
+        params.account.as_deref(),
+        AccountSelection::Default,
+    )?;
+    let data = access
+        .provider
+        .migu_cloud_list(access.provider_account.as_deref(), params.start)
+        .await?;
+    Ok(Json(access.response(data, Platform::Migu)))
+}
+
 async fn netease_calendar(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -26336,6 +26393,13 @@ mod tests {
                 Capability::SearchTracks,
                 Capability::TrackDetail,
             ])
+        }
+
+        async fn migu_curated_playlists(&self, account: Option<&str>) -> Result<Value> {
+            Ok(json!({"alias":account}))
+        }
+        async fn migu_cloud_list(&self, account: Option<&str>, start: u32) -> Result<Value> {
+            Ok(json!({"alias":account,"start":start}))
         }
 
         async fn search(&self, query: &SearchQuery) -> Result<Page<Track>> {
@@ -44600,6 +44664,34 @@ mod tests {
         ] {
             let (status, _) =
                 json_response_from(test_app_with_provider(), &format!("{base}/{path}")).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+        }
+    }
+
+    #[tokio::test]
+    async fn migu_catalog_routes_preserve_account_and_cursor() {
+        for (path, expected) in [
+            ("curated-playlists?account=A", json!({"alias":"A"})),
+            ("cloud-list", json!({"alias":"default","start":0})),
+            (
+                "cloud-list?account=B&start=42",
+                json!({"alias":"B","start":42}),
+            ),
+        ] {
+            let (status, body) =
+                json_response_from(test_app_with_migu(), &format!("/v1/extensions/migu/{path}"))
+                    .await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body["data"], expected);
+        }
+        for path in [
+            "cloud-list?start=-1",
+            "cloud-list?token=x",
+            "curated-playlists?start=1",
+        ] {
+            let (status, _) =
+                json_response_from(test_app_with_migu(), &format!("/v1/extensions/migu/{path}"))
+                    .await;
             assert_eq!(status, StatusCode::BAD_REQUEST);
         }
     }

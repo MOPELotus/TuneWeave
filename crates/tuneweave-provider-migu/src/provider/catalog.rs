@@ -8,6 +8,8 @@ impl MiguProvider {
     ) -> Result<Page<SearchItem>> {
         let kind = match query.kind {
             SearchKind::Playlist => CatalogKind::Playlist,
+            SearchKind::Artist if query.variant == SearchVariant::Modern => CatalogKind::PcArtist,
+            SearchKind::Album if query.variant == SearchVariant::Modern => CatalogKind::PcAlbum,
             SearchKind::Artist => CatalogKind::Artist,
             SearchKind::Album => CatalogKind::Album,
             _ => {
@@ -23,22 +25,32 @@ impl MiguProvider {
                 "Migu catalogue offset exceeds the unified range",
             ));
         }
-        let start_page = query.offset / PAGE_SIZE as u32 + 1;
-        let first_skip = query.offset as usize % PAGE_SIZE;
         let requested = query.limit as usize;
-        let budget = (first_skip + requested).div_ceil(PAGE_SIZE);
+        // PC singer search returns one array and has no page parameter.
+        let (start_page, first_skip, budget) = if matches!(kind, CatalogKind::PcArtist) {
+            (1, query.offset as usize, 1)
+        } else {
+            let skip = query.offset as usize % PAGE_SIZE;
+            (
+                query.offset / PAGE_SIZE as u32 + 1,
+                skip,
+                (skip + requested).div_ceil(PAGE_SIZE),
+            )
+        };
         let mut items = Vec::with_capacity(requested);
         let mut seen_pages = BTreeSet::new();
         let mut sequences = Vec::new();
         let mut conditions = Vec::new();
         let mut fetched = 0;
         let mut has_more = false;
+        let mut total = None;
         for page_index in 0..budget {
             let page = self
                 .client
                 .search_catalog_page(kind, query.query.trim(), start_page + page_index as u32)
                 .await?;
             fetched += 1;
+            total = page.total;
             let signature: Vec<_> = page
                 .items
                 .iter()
@@ -71,9 +83,11 @@ impl MiguProvider {
         let returned = items.len() as u32;
         let mut extensions = Extensions::from([
             ("backend".to_owned(), json!(kind.backend())),
-            ("upstream_page_size".to_owned(), json!(PAGE_SIZE)),
             ("upstream_pages_fetched".to_owned(), json!(fetched)),
         ]);
+        if !matches!(kind, CatalogKind::PcArtist) {
+            extensions.insert("upstream_page_size".to_owned(), json!(PAGE_SIZE));
+        }
         if !sequences.is_empty() {
             extensions.insert("upstream_sequences".to_owned(), json!(sequences));
         }
@@ -85,7 +99,7 @@ impl MiguProvider {
             pagination: PageMeta {
                 limit: query.limit,
                 offset: query.offset,
-                total: None,
+                total,
                 has_more,
                 next_offset: (has_more && returned > 0).then_some(query.offset + returned),
                 extensions,

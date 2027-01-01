@@ -115,7 +115,7 @@ enum Request<'a> {
     },
 }
 
-fn request_signature(url: &Url, ce: &str, timestamp: &str, body: &[u8]) -> String {
+pub(super) fn request_signature(url: &Url, ce: &str, timestamp: &str, body: &[u8]) -> String {
     // The official interceptor signs the encoded path/query, then CE,
     // timestamp and the exact emitted body. An absent query has no '?'.
     let mut input = url.path().as_bytes().to_vec();
@@ -129,7 +129,7 @@ fn request_signature(url: &Url, ce: &str, timestamp: &str, body: &[u8]) -> Strin
     sign(&input)
 }
 
-fn native_mv_device_ce(device: &str, uid: Option<&str>) -> String {
+pub(super) fn native_device_ce(device: &str, uid: Option<&str>) -> String {
     let mut fields = url::form_urlencoded::Serializer::new(String::new());
     fields.append_pair("deviceId", device);
     if let Some(uid) = uid {
@@ -167,7 +167,7 @@ impl MiguClient {
         url.set_query(Some(&encoded));
 
         let device = self.music_device.identity()?;
-        let ce = native_mv_device_ce(&device, auth.map(|auth| auth.uid.as_str()));
+        let ce = native_device_ce(&device, auth.map(|auth| auth.uid.as_str()));
         let token = auth
             .map(|auth| {
                 validate_token(&auth.token)?;

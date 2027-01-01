@@ -340,3 +340,109 @@ async fn live_public_catalog_search_checks_paging_and_playlist_identity() {
     assert!(page.items.iter().any(|v| id(v) == "112"));
     assert!(page.pagination.total.is_none());
 }
+
+fn pc_query(kind: SearchKind, limit: u32, offset: u32) -> SearchQuery {
+    SearchQuery {
+        variant: SearchVariant::Modern,
+        ..query(kind, limit, offset)
+    }
+}
+
+#[tokio::test]
+async fn pc_singer_search_slices_the_single_array_without_restarting_at_page_boundaries() {
+    let singers: Vec<_> = (1..=24)
+        .map(|n| item(SearchKind::Artist, n)["singer"].clone())
+        .collect();
+    for (offset, expected, next) in [
+        (20, vec!["21", "22"], Some(22)),
+        (23, vec!["24"], None),
+        (24, vec![], None),
+    ] {
+        let (provider, requests) =
+            server(vec![response(json!({"code":"000000","data":singers}))]).await;
+        let page = provider
+            .search_catalog(&pc_query(SearchKind::Artist, 2, offset))
+            .await
+            .unwrap();
+        assert_eq!(page.items.iter().map(id).collect::<Vec<_>>(), expected);
+        assert_eq!(page.pagination.total, Some(24));
+        assert_eq!(page.pagination.next_offset, next);
+        assert_eq!(page.pagination.has_more, next.is_some());
+        let requests = requests.await.unwrap();
+        assert!(requests[0].starts_with("GET /pc/resource/search/singer/v1.0?text=A%26B"));
+        assert!(!requests[0].contains("pageNo="));
+        assert!(!requests[0].contains("typeOrder="));
+    }
+}
+
+#[tokio::test]
+async fn pc_album_search_preserves_mixed_order_across_pages_and_handles_missing_last_result() {
+    let first:Vec<_>=(1..=20).map(|n|json!({"id":n.to_string(),"resourceType":"2003","name":"Album","publishDate":"2026-12-01"})).collect();
+    let (provider,requests)=server(vec![
+        response(json!({"code":"000000","data":{"totalCount":"21","result":first}})),
+        response(json!({"code":"000000","data":{"totalCount":21,"result":[{"id":"321","name":"Digital","resourceType":"5"}]}})),
+        response(json!({"code":"000000","data":{"totalCount":"21"}}))
+    ]).await;
+    let page = provider
+        .search_catalog(&pc_query(SearchKind::Album, 3, 19))
+        .await
+        .unwrap();
+    assert!(
+        matches!(&page.items[..],[SearchItem::Album(a),SearchItem::DigitalAlbum(b)] if a.id=="20" && b.id=="321")
+    );
+    assert_eq!(page.pagination.total, Some(21));
+    assert!(!page.pagination.has_more);
+    assert_eq!(page.pagination.next_offset, None);
+    let empty = provider
+        .search_catalog(&pc_query(SearchKind::Album, 2, 40))
+        .await
+        .unwrap();
+    assert!(empty.items.is_empty());
+    assert_eq!(empty.pagination.total, Some(21));
+    assert!(!empty.pagination.has_more);
+    for (n, request) in requests.await.unwrap().iter().enumerate() {
+        assert!(request.starts_with(&format!(
+            "GET /pc/bmw/album/search/v1.0?pageNo={}&text=A%26B",
+            n + 1
+        )));
+        assert!(!request.contains("typeOrder="));
+    }
+}
+
+#[tokio::test]
+async fn pc_search_rejects_account_and_non_catalogue_options() {
+    let provider = MiguProvider::new(MiguConfig::default()).unwrap();
+    for kind in [
+        SearchKind::Playlist,
+        SearchKind::Track,
+        SearchKind::Artist,
+        SearchKind::Album,
+    ] {
+        let mut request = pc_query(kind, 20, 0);
+        if matches!(kind, SearchKind::Artist | SearchKind::Album) {
+            request.account = Some("account".into());
+        }
+        assert_eq!(
+            provider.search_catalog(&request).await.unwrap_err().code,
+            ErrorCode::InvalidRequest
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires public Migu PC endpoints; no account or audio"]
+async fn live_pc_catalogue_search_returns_singers_and_paginates_albums() {
+    let provider = MiguProvider::new(MiguConfig::default()).unwrap();
+    let mut request = pc_query(SearchKind::Artist, 100, 0);
+    request.query = "周杰伦".into();
+    let artists = provider.search_catalog(&request).await.unwrap();
+    assert!(!artists.items.is_empty());
+    assert_eq!(artists.pagination.total, Some(artists.items.len() as u64));
+    request.kind = SearchKind::Album;
+    request.limit = 21;
+    let albums = provider.search_catalog(&request).await.unwrap();
+    assert_eq!(albums.items.len(), 21);
+    assert_eq!(albums.pagination.next_offset, Some(21));
+    assert!(albums.pagination.total.unwrap() > 21);
+    assert_eq!(albums.pagination.extensions["upstream_pages_fetched"], 2);
+}

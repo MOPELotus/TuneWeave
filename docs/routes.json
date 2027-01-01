@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "route_count": 318,
+  "route_count": 320,
   "routes": [
     {
       "method": "GET",
@@ -553,6 +553,14 @@
     {
       "method": "POST",
       "path": "/v1/extensions/kugou/api"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/extensions/migu/cloud-list"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/extensions/migu/curated-playlists"
     },
     {
       "method": "GET",
