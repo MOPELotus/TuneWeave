@@ -1522,6 +1522,18 @@ pub fn build_router(state: AppState) -> Router {
             get(account_recent_podcast_episode_history),
         )
         .route(
+            "/extensions/netease/playlist/offline/song",
+            get(netease_offline_songs),
+        )
+        .route(
+            "/extensions/netease/playlist/offline/song/entrance",
+            get(netease_offline_entrance),
+        )
+        .route(
+            "/extensions/netease/summary/annual",
+            get(netease_annual_report),
+        )
+        .route(
             "/extensions/netease/search/charts",
             get(netease_search_charts),
         )
@@ -17854,6 +17866,104 @@ async fn netease_search_charts(
         })),
     )
     .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NeteaseOfflineQuery {
+    account: Option<String>,
+    id: String,
+}
+
+async fn netease_offline_songs(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    params: Result<Query<NeteaseOfflineQuery>, QueryRejection>,
+) -> Result<Json<ApiResponse<Value>>, ApiError> {
+    netease_offline_playlist(state, headers, query_params(params)?, false).await
+}
+
+async fn netease_offline_entrance(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    params: Result<Query<NeteaseOfflineQuery>, QueryRejection>,
+) -> Result<Json<ApiResponse<Value>>, ApiError> {
+    netease_offline_playlist(state, headers, query_params(params)?, true).await
+}
+
+async fn netease_offline_playlist(
+    state: AppState,
+    headers: HeaderMap,
+    params: NeteaseOfflineQuery,
+    entrance: bool,
+) -> Result<Json<ApiResponse<Value>>, ApiError> {
+    let id = params.id;
+    if !id.bytes().all(|b| b.is_ascii_digit()) || id.parse::<u64>().unwrap_or_default() == 0 {
+        return Err(TuneWeaveError::invalid_request("expected a positive playlist id").into());
+    }
+    let (uri, data) = if entrance {
+        (
+            "/api/playlist/offline/song/entrance/get",
+            json!({"playlistId":id,"ackTime":0,"clientShowState":true}),
+        )
+    } else {
+        ("/api/playlist/offline/song/get/", json!({"playlistId":id}))
+    };
+    netease_extension_api(
+        State(state),
+        headers,
+        Ok(Json(NeteaseExtensionApiBody {
+            uri: uri.to_owned(),
+            data,
+            crypto: Some("eapi".into()),
+            account: params.account,
+        })),
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NeteaseAnnualQuery {
+    account: Option<String>,
+    year: u16,
+}
+
+async fn netease_annual_report(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    params: Result<Query<NeteaseAnnualQuery>, QueryRejection>,
+) -> Result<Json<ApiResponse<Value>>, ApiError> {
+    let params = query_params(params)?;
+    let year = params.year;
+    let base = "/api/activity/summary/annual";
+    let (uri, data) = match year {
+        2017..=2019 => (format!("{base}/{year}/userdata"), json!({})),
+        2020..=2024 => (format!("{base}/{year}/data"), json!({})),
+        2025..=9999 => (format!("{base}/data/get"), json!({"year":year.to_string()})),
+        _ => {
+            return Err(TuneWeaveError::invalid_request(
+                "expected a four-digit report year from 2017 onwards",
+            )
+            .into());
+        }
+    };
+    let access = CallerCredentialSet::from_headers(&headers, &state)?.select_provider(
+        &state,
+        Platform::Netease,
+        params.account.as_deref(),
+        AccountSelection::Default,
+    )?;
+    let data = access
+        .provider
+        .platform_api(&PlatformApiRequest {
+            uri,
+            data,
+            protocol: Some("eapi".into()),
+            account: access.provider_account.clone(),
+        })
+        .await?;
+    Ok(Json(access.response(data, Platform::Netease)))
 }
 
 async fn netease_calendar(
@@ -44428,6 +44538,70 @@ mod tests {
         assert_eq!(json["error"]["code"], "invalid_request");
         assert_eq!(json["error"]["details"]["parameter"], "start_time");
         assert_eq!(json["error"]["details"]["value"], "tomorrow");
+    }
+
+    #[tokio::test]
+    async fn netease_report_and_offline_routes_preserve_protocol_parameters() {
+        let base = "/v1/extensions/netease";
+        for year in [2017, 2019, 2020, 2024, 2025, 2026] {
+            let (status, b) = json_response_from(
+                test_app_with_provider(),
+                &format!("{base}/summary/annual?year={year}&account=personal"),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            let suffix = match year {
+                2017..=2019 => format!("{year}/userdata"),
+                2020..=2024 => format!("{year}/data"),
+                _ => "data/get".into(),
+            };
+            assert_eq!(
+                b["data"]["uri"],
+                format!("/api/activity/summary/annual/{suffix}")
+            );
+            assert_eq!(
+                b["data"]["data"],
+                if year >= 2025 {
+                    json!({"year":year.to_string()})
+                } else {
+                    json!({})
+                }
+            );
+            assert_eq!(b["meta"]["account"], "personal");
+        }
+        for suffix in ["", "/entrance"] {
+            let (status, b) = json_response_from(
+                test_app_with_provider(),
+                &format!(
+                    "{base}/playlist/offline/song{suffix}?id=9007199254740993&account=personal"
+                ),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(b["data"]["crypto"], "eapi");
+            assert_eq!(b["meta"]["account"], "personal");
+            let mut expected = json!({"playlistId":"9007199254740993"});
+            if suffix.is_empty() {
+                assert_eq!(b["data"]["uri"], "/api/playlist/offline/song/get/");
+            } else {
+                assert_eq!(b["data"]["uri"], "/api/playlist/offline/song/entrance/get");
+                expected["ackTime"] = json!(0);
+                expected["clientShowState"] = json!(true);
+            }
+            assert_eq!(b["data"]["data"], expected);
+        }
+        for path in [
+            "summary/annual",
+            "summary/annual?year=2016",
+            "summary/annual?year=10000",
+            "playlist/offline/song?id=0",
+            "playlist/offline/song?id=1&uri=x",
+            "playlist/offline/song/entrance?id=-1",
+        ] {
+            let (status, _) =
+                json_response_from(test_app_with_provider(), &format!("{base}/{path}")).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+        }
     }
 
     #[tokio::test]

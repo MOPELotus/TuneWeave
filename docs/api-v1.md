@@ -312,6 +312,9 @@ B站视频搜索使用 `GET /v1/search?platform=bilibili&type=video&q=关键词`
 | `GET` | `/v1/search/general` | 平台综合搜索结果 |
 | `GET` | `/v1/search/default` | 默认搜索词 |
 | `GET` | `/v1/search/trending` | 热搜目录 |
+| `GET` | `/v1/extensions/netease/playlist/offline/song` | 按歌单数字 `id` 查询下架歌曲及原因 |
+| `GET` | `/v1/extensions/netease/playlist/offline/song/entrance` | 查询同一歌单的下架歌曲入口 |
+| `GET` | `/v1/extensions/netease/summary/annual` | 按四位 `year` 查询登录账户的年度听歌报告 |
 | `GET` | `/v1/extensions/netease/search/charts` | 网易云搜索分榜目录，带 `id` 时查询分榜详情 |
 | `GET` | `/v1/search/suggestions` | 搜索建议 |
 | `GET` | `/v1/search/multimatch` | 高置信多类型匹配 |
@@ -330,6 +333,10 @@ GET /v1/search?q=海阔天空&type=track&platform=all&limit=20&offset=0
 搜索 `data` 使用 `type` 判别资源种类。多平台结果保留各自资源引用，不会把不同平台 ID 合并为同一个 ID。
 
 酷狗 `GET /v1/search/default?platform=kugou` 返回官方桌面 Web 首页当前轮播的第一条 `main_title`，作为可直接搜索的歌曲关键词；副标题只放在扩展字段，不把广告链接或封面提升成资源。该请求固定使用匿名 Web 入口，不读取或刷新默认账户凭据。空轮播返回 `resource_not_found`，不会伪造备用词。
+
+网易云下架清单和入口分别使用 `?id=123456789&account=A`，可用调用方凭据替代账户别名。建议先以同一身份读取歌单详情，再请求清单。平台可能对未登录、非本人歌单或尚未读取详情的请求返回空数组。入口的 `show` 和链接不保证存在下架记录。清单保留平台顺序、同名项与空原因，不能根据歌名推断歌曲 ID。
+
+年度报告示例为 `GET /v1/extensions/netease/summary/annual?year=2026&account=A`。2017–2019、2020–2024 和 2025 年起分别使用对应的平台请求格式，原样保留各年平台响应。省略账户时使用默认账户，可用年份取决于平台和登录状态。
 
 网易云搜索分榜沿用扩展接口的平台响应结构。从 `data.data.tabInfo.list` 读取分榜名称和 ID，将 ID 按查询参数编码后原样传回，例如 `GET /v1/extensions/netease/search/charts?id=HOT_SEARCH_SONG%23%40%23`。详情列表位于 `data.data.itemList`。支持可选 `account` 或调用方凭据。原有 `/v1/search/trending` 的 `brief` 和 `full` 视图保持不变。
 

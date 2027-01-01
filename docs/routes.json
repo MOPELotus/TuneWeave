@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "route_count": 315,
+  "route_count": 318,
   "routes": [
     {
       "method": "GET",
@@ -596,6 +596,14 @@
     },
     {
       "method": "GET",
+      "path": "/v1/extensions/netease/playlist/offline/song"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/extensions/netease/playlist/offline/song/entrance"
+    },
+    {
+      "method": "GET",
       "path": "/v1/extensions/netease/recommendations/daily-v1"
     },
     {
@@ -641,6 +649,10 @@
     {
       "method": "GET",
       "path": "/v1/extensions/netease/search/charts"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/extensions/netease/summary/annual"
     },
     {
       "method": "POST",
