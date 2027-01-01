@@ -1,5 +1,5 @@
 use super::library::tests::store_account;
-use super::session::tests::{exchange, profile, read, reply, server};
+use super::session::tests::{exchange, profile, raw, read, reply, server};
 use super::*;
 use tuneweave_core::PlatformApiRequest;
 
@@ -22,6 +22,12 @@ async fn personal_queries_validate_before_login_and_require_explicit_account() {
         missing,
         input("artist_listened", json!({"id":2,"page":0})),
         input("artist_memory", json!({"id":2,"token":"no"})),
+        input("month_report", json!({"month":"202600"})),
+        input("month_report_combined", json!({"month":202613})),
+        input("month_recommend_sheet", json!({"ym":"２７０１"})),
+        input("year_report", json!({"year":"v2026"})),
+        input("year_report", json!({"year":2026,"clienttoken":"no"})),
+        input("year_report", json!({})),
         input("favorite_categories", json!({})),
         input(
             "favorite_category_songs",
@@ -48,6 +54,21 @@ async fn account_queries_send_only_the_selected_profile_and_page() {
             "/lstatistics2/v1/singer_memory/listened",
         ),
         ("daily_more", json!({}), "/everyday/api/v1/more"),
+        (
+            "month_report",
+            json!({"month":"202612"}),
+            "/lstatistics2/v1/month_report",
+        ),
+        (
+            "month_recommend_sheet",
+            json!({"ym":"0901"}),
+            "/inventory2018/v1/user_monthly/get_recommend_song_sheet_v2",
+        ),
+        (
+            "year_report",
+            json!({"year":2026}),
+            "/inventory2018/v1/user_year/get_data",
+        ),
         (
             "favorite_categories",
             json!({"total_ver":12}),
@@ -116,6 +137,20 @@ async fn account_queries_send_only_the_selected_profile_and_page() {
                 }
             } else if op == "artist_listened" {
                 assert!(wire.contains("page=3") && wire.contains("page_size=8"));
+            } else if op == "month_report" {
+                assert!(wire.contains("month=202612"));
+            } else if op == "month_recommend_sheet" {
+                assert!(wire.contains("ym=0901"));
+            } else if op == "year_report" {
+                for expected in [
+                    "biz=v2026",
+                    "clienttoken=rotated",
+                    "kugouid=111",
+                    "key=&",
+                    "userid=111",
+                ] {
+                    assert!(wire.contains(expected));
+                }
             } else if op == "daily_more" {
                 assert!(wire.contains("everydayrec.service.kugou.com"));
             }
@@ -143,6 +178,108 @@ async fn account_discovery_rejects_foreign_or_sensitive_pages() {
             .await
             .unwrap_err();
         assert!(!failure.to_string().contains("rotated"));
+        assert_eq!(f.requests.await.unwrap().len(), 3);
+    }
+}
+
+#[tokio::test]
+async fn combined_month_report_shares_login_and_preserves_both_datasets() {
+    let mut f = server(vec![
+        exchange("111", "rotated").into(),
+        profile("111").into(),
+        raw(json!({"errcode":0,"data":{"rank_style":[3,2]}})).into(),
+        raw(json!({"err_code":0,"data":{"list":[]}}))
+            .replace("application/json", "text/html;charset=utf-8")
+            .into(),
+    ])
+    .await;
+    store_account(&mut f.provider);
+    let result = f
+        .provider
+        .platform_api(&input("month_report_combined", json!({"month":202611})))
+        .await
+        .unwrap();
+    assert_eq!(
+        result,
+        json!({"status":1,"data":{"month_report":{"rank_style":[3,2]},"recommend_sheet":{"list":[]}}})
+    );
+    let requests = f.requests.await.unwrap();
+    assert_eq!(requests.len(), 4);
+    assert!(requests[2].contains("month=202611"));
+    assert!(requests[3].contains("ym=2611"));
+    assert!(
+        requests[2..]
+            .iter()
+            .all(|wire| wire.contains("token=rotated"))
+    );
+}
+
+#[tokio::test]
+async fn combined_month_report_propagates_sheet_failure_without_partial_data() {
+    let mut f = server(vec![
+        exchange("111", "rotated").into(),
+        profile("111").into(),
+        reply(json!({"private":"history"})).into(),
+        raw(json!({"err_code":17,"err_msg":"report unavailable"})).into(),
+    ])
+    .await;
+    store_account(&mut f.provider);
+    let err = f
+        .provider
+        .platform_api(&input("month_report_combined", json!({"month":202611})))
+        .await
+        .unwrap_err();
+    assert_eq!(err.details["platform_code"], 17);
+    assert_eq!(err.details["platform_message"], "report unavailable");
+    assert!(!err.details.to_string().contains("history"));
+    assert_eq!(f.requests.await.unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn year_report_rejects_unconfirmed_success_and_foreign_owner() {
+    for body in [
+        json!({"data":{"year_data":{}}}),
+        json!({"err_code":0,"data":{"year_data":{"user_info":{"userid":222}}}}),
+        json!({"status":1,"data":{"year_data":{"clienttoken":"rotated"}}}),
+    ] {
+        let mut f = server(vec![
+            exchange("111", "rotated").into(),
+            profile("111").into(),
+            raw(body).into(),
+        ])
+        .await;
+        store_account(&mut f.provider);
+        let err = f
+            .provider
+            .platform_api(&input("year_report", json!({"year":"2026"})))
+            .await
+            .unwrap_err();
+        assert!(!err.details.to_string().contains("rotated"));
+        assert_eq!(f.requests.await.unwrap().len(), 3);
+    }
+}
+
+#[tokio::test]
+async fn missing_month_report_keeps_the_business_reason() {
+    for (msg, code) in [
+        ("没有数据", ErrorCode::ResourceNotFound),
+        ("服务异常", ErrorCode::UpstreamError),
+    ] {
+        let mut f = server(vec![
+            exchange("111", "rotated").into(),
+            profile("111").into(),
+            raw(json!({"errcode":30000,"errmsg":msg})).into(),
+        ])
+        .await;
+        store_account(&mut f.provider);
+        let err = f
+            .provider
+            .platform_api(&input("month_report", json!({"month":"202611"})))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, code);
+        assert_eq!(err.details["platform_code"], 30000);
+        assert_eq!(err.details["platform_message"], msg);
         assert_eq!(f.requests.await.unwrap().len(), 3);
     }
 }

@@ -17,6 +17,18 @@ pub(crate) enum Personal {
         limit: Option<u32>,
     },
     DailyMore {},
+    MonthReport {
+        month: String,
+    },
+    MonthReportCombined {
+        month: String,
+    },
+    MonthRecommendSheet {
+        ym: String,
+    },
+    YearReport {
+        year: String,
+    },
     FavoriteCategories {
         total_ver: Option<u64>,
     },
@@ -35,6 +47,10 @@ impl Personal {
             "artist_memory"
                 | "artist_listened"
                 | "daily_more"
+                | "month_report"
+                | "month_report_combined"
+                | "month_recommend_sheet"
+                | "year_report"
                 | "favorite_categories"
                 | "favorite_category_songs"
         ) {
@@ -43,8 +59,28 @@ impl Personal {
         if req.protocol.is_some() {
             return Err(invalid());
         }
-        let op: Self =
-            serde_json::from_value(super::discovery::parameters(req)?).map_err(|_| invalid())?;
+        let mut parameters = super::discovery::parameters(req)?;
+        let date = match req.uri.as_str() {
+            "month_report" | "month_report_combined" => Some(("month", 6)),
+            "month_recommend_sheet" => Some(("ym", 4)),
+            "year_report" => Some(("year", 4)),
+            _ => None,
+        };
+        if let Some((key, width)) = date {
+            let field = parameters[&req.uri].get_mut(key).ok_or_else(invalid)?;
+            if let Some(n) = field.as_u64() {
+                *field = Value::String(n.to_string());
+            }
+            let digits = field.as_str().ok_or_else(invalid)?;
+            if digits.len() != width
+                || !digits.bytes().all(|b| b.is_ascii_digit())
+                || (key != "ym" && digits.starts_with('0'))
+                || (key != "year" && !matches!(digits[width - 2..].parse::<u8>(), Ok(1..=12)))
+            {
+                return Err(invalid());
+            }
+        }
+        let op: Self = serde_json::from_value(parameters).map_err(|_| invalid())?;
         let (limit, position) = match &op {
             Self::ArtistMemory { limit, .. } => (*limit, 0),
             Self::ArtistListened { page, limit, .. } => (
@@ -88,6 +124,13 @@ impl Personal {
             Self::ArtistMemory { .. } => "/lstatistics2/v1/singer_memory",
             Self::ArtistListened { .. } => "/lstatistics2/v1/singer_memory/listened",
             Self::DailyMore {} => "/everyday/api/v1/more",
+            Self::MonthReport { .. } | Self::MonthReportCombined { .. } => {
+                "/lstatistics2/v1/month_report"
+            }
+            Self::MonthRecommendSheet { .. } => {
+                "/inventory2018/v1/user_monthly/get_recommend_song_sheet_v2"
+            }
+            Self::YearReport { .. } => "/inventory2018/v1/user_year/get_data",
             Self::FavoriteCategories { .. } => "/recentcollect/classification_youth/v1/get_version",
             Self::FavoriteCategorySongs { .. } => {
                 "/recentcollect/classification_youth/v1/get_songs"
@@ -110,6 +153,21 @@ impl KugouClient {
         if !session.valid() || (op.concept_only() && session.client != KugouLoginClient::Concept) {
             return Err(invalid());
         }
+        let response = self.personal_request(op, session).await?;
+        if let Personal::MonthReportCombined { month } = op {
+            let sheet = Personal::MonthRecommendSheet {
+                ym: month.get(2..).ok_or_else(invalid)?.to_owned(),
+            };
+            let recommendations = self.personal_request(&sheet, session).await?;
+            return Ok(json!({"status": 1, "data": {
+                "month_report": response["data"],
+                "recommend_sheet": recommendations["data"],
+            }}));
+        }
+        Ok(response)
+    }
+
+    async fn personal_request(&self, op: &Personal, session: &NativeSession) -> Result<Value> {
         let path = op.path();
         let target = format!("https://gateway.kugou.com{path}");
         #[cfg(test)]
@@ -139,6 +197,21 @@ impl KugouClient {
                 if let Personal::ArtistListened { page, .. } = op {
                     query.insert("page", page.unwrap_or(1).to_string());
                 }
+                self.http.get(target)
+            }
+            Personal::MonthReport { month } | Personal::MonthReportCombined { month } => {
+                query.insert("month", month.clone());
+                self.http.get(target)
+            }
+            Personal::MonthRecommendSheet { ym } => {
+                query.insert("ym", ym.clone());
+                self.http.get(target)
+            }
+            Personal::YearReport { year } => {
+                query.insert("biz", format!("v{year}"));
+                query.insert("kugouid", session.user_id.clone());
+                query.insert("clienttoken", session.token.clone());
+                query.insert("key", String::new());
                 self.http.get(target)
             }
             Personal::DailyMore {} => {
@@ -202,10 +275,20 @@ impl KugouClient {
                 .await
                 .map_err(crate::account::network_error)?;
             status = Some(response.status());
-            let bytes =
-                crate::account::read_response_with_limit(response, MAX_API_RESPONSE_BYTES as usize)
-                    .await?;
-            parse_personal(&bytes, session, op.concept_only())
+            // The monthly sheet gateway labels JSON as text/html. Keep the
+            // same bounded read and JSON-only parser for both MIME types.
+            let types: &[&str] = if matches!(op, Personal::MonthRecommendSheet { .. }) {
+                &["application/json", "text/html"]
+            } else {
+                &["application/json"]
+            };
+            let bytes = crate::account::read_response_with_types(
+                response,
+                MAX_API_RESPONSE_BYTES as usize,
+                types,
+            )
+            .await?;
+            parse_personal(&bytes, session, op)
         }
         .await;
         self.log_upstream_request(
@@ -222,38 +305,83 @@ impl KugouClient {
     }
 }
 
-fn parse_personal(bytes: &[u8], session: &NativeSession, category: bool) -> Result<Value> {
+fn parse_personal(bytes: &[u8], session: &NativeSession, op: &Personal) -> Result<Value> {
     let malformed = || kugou_upstream_error("Invalid KuGou account discovery response");
     let response: Value = serde_json::from_slice(bytes).map_err(|_| malformed())?;
-    let status = response["status"].as_i64().ok_or_else(malformed)?;
-    let code = ["errcode", "error_code", "err_code"]
+    let report = matches!(
+        op,
+        Personal::MonthReport { .. }
+            | Personal::MonthReportCombined { .. }
+            | Personal::MonthRecommendSheet { .. }
+            | Personal::YearReport { .. }
+    );
+    let mut code = None;
+    for value in ["errcode", "error_code", "err_code"]
         .iter()
-        .filter_map(|k| response[k].as_i64())
-        .find(|v| *v != 0)
-        .unwrap_or_default();
+        .filter_map(|k| response.get(k))
+    {
+        if let Some(n) = value.as_i64().or_else(|| value.as_str()?.parse().ok()) {
+            code = Some(n);
+            if n != 0 {
+                break;
+            }
+        } else if report {
+            return Err(malformed());
+        }
+    }
+    // Some report endpoints return an explicit business code without status.
+    let status = match response.get("status") {
+        Some(value) => value.as_i64().ok_or_else(malformed)?,
+        None if report => i64::from(code.ok_or_else(malformed)? == 0),
+        None => return Err(malformed()),
+    };
+    let code = code.unwrap_or_default();
     if status != 1 || code != 0 {
-        let message = ["errmsg", "error", "msg"]
+        let message = ["errmsg", "err_msg", "error", "msg"]
             .iter()
             .filter_map(|key| response.get(key))
             .filter(|v| !sensitive(v, session))
             .find_map(Value::as_str)
             .unwrap_or_default();
-        return Err(kugou_business_error(
-            "KuGou account discovery failed",
-            status,
-            code,
-            message,
-        ));
+        let mut error =
+            kugou_business_error("KuGou account discovery failed", status, code, message);
+        if matches!(
+            op,
+            Personal::MonthReport { .. } | Personal::MonthReportCombined { .. }
+        ) && code == 30000
+            && message.trim() == "没有数据"
+        {
+            error.code = ErrorCode::ResourceNotFound;
+            error.message = "KuGou has no listening report for this month".into();
+            error.retryable = false;
+        }
+        return Err(error);
     }
     let data = response
         .get("data")
         .filter(|d| d.is_object() || d.is_array())
         .ok_or_else(malformed)?;
-    if category && data.get("downgrade").is_some_and(|v| v != 0 && v != "0") {
+    if op.concept_only() && data.get("downgrade").is_some_and(|v| v != 0 && v != "0") {
         return Err(kugou_upstream_error(
             "KuGou classification is temporarily unavailable",
         ));
     }
+    validate_owner(data, session)?;
+    if report {
+        for pointer in ["/user_info", "/year_data", "/year_data/user_info"] {
+            if let Some(owner) = data.pointer(pointer) {
+                validate_owner(owner, session)?;
+            }
+        }
+    }
+    if sensitive(data, session) {
+        return Err(malformed());
+    }
+    Ok(json!({"status":status,"data":data}))
+}
+
+fn validate_owner(data: &Value, session: &NativeSession) -> Result<()> {
+    let malformed = || kugou_upstream_error("Invalid KuGou account discovery response");
     for owner in ["userid", "userId", "user_id"]
         .iter()
         .filter_map(|k| data.get(k))
@@ -263,10 +391,7 @@ fn parse_personal(bytes: &[u8], session: &NativeSession, category: bool) -> Resu
             return Err(malformed());
         }
     }
-    if sensitive(data, session) {
-        return Err(malformed());
-    }
-    Ok(json!({"status":status,"data":data}))
+    Ok(())
 }
 
 fn sensitive(value: &Value, session: &NativeSession) -> bool {

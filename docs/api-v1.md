@@ -786,6 +786,10 @@ Uni Playlist 端点位于 `/v1/uni/*`，服务端歌单也可通过统一 `/v1/p
 
 | operation | data 参数 |
 |---|---|
+| `month_report` | `month` 使用 YYYYMM，例如 `202612`。平台明确返回 30000 且提示没有数据时返回 404，保留平台错误详情 |
+| `month_recommend_sheet` | `ym` 使用 YYMM，例如 `"2612"`，可独立查询 |
+| `month_report_combined` | `month` 使用 YYYYMM，依次查询月报与推荐，均成功时返回 `month_report` 和 `recommend_sheet`，任一步失败则返回该错误 |
+| `year_report` | `year` 使用四位年份，例如 `2026` |
 | `artist_memory` | 歌手 `id`，可选 `limit`，读取听歌回忆 |
 | `artist_listened` | 歌手 `id`，可选 `page`、`limit`，读取听过的歌曲 |
 | `daily_more` | 传 `{}` 读取额外日推，歌曲数量及会员资格由平台决定 |
