@@ -7788,10 +7788,8 @@ fn map_qq_recommendation_new_tracks(
         .min(total);
     let mut items = Vec::with_capacity(end.saturating_sub(start));
     for raw in parsed.songlist[start..end].iter().cloned() {
-        let published_at = nonempty_string(raw.get("time_public"));
         let mut track = map_track(raw)?;
         track.extensions.remove("search_item");
-        insert_some(&mut track.extensions, "published_at", published_at);
         let numeric_id = track
             .extensions
             .get("numeric_id")
@@ -7972,10 +7970,8 @@ fn map_qq_guess_recommendations(
     let take = total.min(usize::try_from(request.limit).unwrap_or(usize::MAX));
     let mut items = Vec::with_capacity(take);
     for (index, raw) in parsed.tracks.into_iter().take(take).enumerate() {
-        let published_at = nonempty_string(raw.get("time_public"));
         let mut track = map_track(raw)?;
         track.extensions.remove("search_item");
-        insert_some(&mut track.extensions, "published_at", published_at);
         if let Some(reason) = parsed.extras.get(index) {
             let reason_template = normalized_qq_text(&reason.rectag.template);
             let general_reason = normalized_qq_text(&reason.reason);
@@ -8190,7 +8186,6 @@ fn map_qq_radar_recommendation_page(
             track: raw_track,
             extra,
         } = wrapper;
-        let published_at = nonempty_string(raw_track.get("time_public"));
         let mut track = map_track(raw_track)?;
         track.extensions.remove("search_item");
         let numeric_id = qq_track_numeric_id(&track)?;
@@ -8199,7 +8194,6 @@ fn map_qq_radar_recommendation_page(
                 "QQ radar recommendation song IDs are not aligned with tracks",
             ));
         }
-        insert_some(&mut track.extensions, "published_at", published_at);
         let reason_template = normalized_qq_text(&reason.template);
         track.extensions.insert(
             "recommendation".to_owned(),
@@ -8447,11 +8441,9 @@ fn map_qq_similar_track_wrappers(
                 track: raw_track,
                 extra,
             } = wrapper;
-            let published_at = nonempty_string(raw_track.get("time_public"));
             let mut track = map_track(raw_track)?;
             track.extensions.remove("search_item");
             let numeric_id = qq_track_numeric_id(&track)?;
-            insert_some(&mut track.extensions, "published_at", published_at);
             track.extensions.insert(
                 "similarity".to_owned(),
                 json!({
@@ -12781,6 +12773,51 @@ fn map_search_selector_groups(data: &Value, context: &str) -> Result<Vec<Vec<Sea
         .collect()
 }
 
+// QQ returns calendar dates on modern endpoints and Unix times on older ones.
+// Keep year-only precision and translate timestamps to the catalogue's UTC+8 day.
+fn qq_release_date(raw: &Value) -> Option<String> {
+    ["time_public", "publish_date", "publishDate", "pubtime"]
+        .into_iter()
+        .find_map(|key| {
+            let value = value_as_string(raw.get(key))?;
+            let year: u32 = value.get(..4)?.parse().ok()?;
+            if value.len() == 4 && year >= 1000 {
+                return Some(value);
+            }
+            if value.len() == 10
+                && year >= 1000
+                && value.as_bytes()[4] == b'-'
+                && value.as_bytes()[7] == b'-'
+                && value
+                    .bytes()
+                    .enumerate()
+                    .all(|(i, c)| matches!(i, 4 | 7) || c.is_ascii_digit())
+            {
+                let month: u32 = value[5..7].parse().ok()?;
+                let day: u32 = value[8..].parse().ok()?;
+                let days = match month {
+                    2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+                    2 => 28,
+                    4 | 6 | 9 | 11 => 30,
+                    1..=12 => 31,
+                    _ => return None,
+                };
+                return (1..=days).contains(&day).then_some(value);
+            }
+            let timestamp: u64 = value.parse().ok()?;
+            let seconds = match value.len() {
+                9 | 10 => timestamp,
+                12 | 13 => timestamp / 1000,
+                _ => return None,
+            };
+            if seconds == 0 {
+                return None;
+            }
+            let date = qq_unix_rfc3339(seconds + 8 * 3600)?;
+            Some(date[..10].to_owned())
+        })
+}
+
 fn map_track(raw: Value) -> Result<Track> {
     let mid = nonempty_string(raw.get("mid"));
     let numeric_id = value_as_string(raw.get("id"));
@@ -12827,6 +12864,12 @@ fn map_track(raw: Value) -> Result<Track> {
         }
     }
     let mut extensions = Extensions::new();
+    let published_at = qq_release_date(&raw).or_else(|| {
+        let date = qq_release_date(raw.get("album")?)?;
+        extensions.insert("published_at_source".to_owned(), json!("album"));
+        Some(date)
+    });
+    insert_some(&mut extensions, "published_at", published_at);
     insert_some(&mut extensions, "numeric_id", numeric_id);
     insert_some(&mut extensions, "mid", mid);
     insert_some(
@@ -12984,9 +13027,7 @@ fn map_album_search_item(raw: Value) -> Result<SearchItem> {
         artists,
         description,
         cover_url,
-        published_at: ["time_public", "publish_date", "publishDate"]
-            .into_iter()
-            .find_map(|field| nonempty_string(raw.get(field))),
+        published_at: qq_release_date(&raw),
         track_count: ["song_num", "songNum", "songnum"]
             .into_iter()
             .find_map(|field| raw.get(field).and_then(json_u64)),
@@ -20116,6 +20157,66 @@ mod tests {
     }
 
     #[test]
+    fn release_date_prefers_track_calendar_then_timestamp_then_album() {
+        let mut raw = sample_track(1, "SongMid", "Track");
+        raw["time_public"] = json!(" 2024-02-29 ");
+        raw["pubtime"] = json!("1704038400000");
+        raw["album"]["publishDate"] = json!("2001");
+        let track = map_track(raw.clone()).expect("track date");
+        assert_eq!(track.extensions["published_at"], "2024-02-29");
+        assert!(!track.extensions.contains_key("published_at_source"));
+        assert_eq!(track.extensions["search_item"], raw);
+
+        raw["time_public"] = json!("2023-02-29");
+        let track = map_track(raw.clone()).expect("legacy date");
+        assert_eq!(track.extensions["published_at"], "2024-01-01");
+        raw["pubtime"] = json!(0);
+        let track = map_track(raw).expect("album fallback");
+        assert_eq!(track.extensions["published_at"], "2001");
+        assert_eq!(track.extensions["published_at_source"], "album");
+    }
+
+    #[test]
+    fn release_date_ignores_invalid_optional_values() {
+        for value in [
+            json!(null),
+            json!(false),
+            json!({}),
+            json!("0000-00-00"),
+            json!("1900-02-29"),
+            json!("2025-04-31"),
+            json!("2024-13-12"),
+            json!("日期"),
+            json!(0),
+            json!(-1),
+            json!(u64::MAX),
+        ] {
+            let mut raw = sample_track(1, "SongMid", "Track");
+            raw["pubtime"] = value;
+            let track = map_track(raw).expect("date should not reject an item");
+            assert!(!track.extensions.contains_key("published_at"));
+        }
+    }
+
+    #[test]
+    fn release_date_covers_album_search_and_chart_tracks() {
+        let SearchItem::Album(album) = map_album_search_item(json!({
+            "mid":"AlbumMid", "name":"Album", "pubtime":1704038399
+        }))
+        .expect("album") else {
+            panic!("album expected")
+        };
+        assert_eq!(album.published_at.as_deref(), Some("2023-12-31"));
+        let mut raw = sample_top_detail();
+        raw["songInfoList"][0]["pubtime"] = json!(1704038400);
+        raw["songInfoList"][1]["pubtime"] = json!("2000-02-29");
+        let page = map_qq_top_detail(62, &ChartTrackListRequest::new(2, 7), response(raw))
+            .expect("chart tracks");
+        assert_eq!(page.items[0].extensions["published_at"], "2024-01-01");
+        assert_eq!(page.items[1].extensions["published_at"], "2000-02-29");
+    }
+
+    #[test]
     fn track_mapping_preserves_every_qq_identifier() {
         let track = map_track(sample_track(97_773, "0039MnYb0qxYhV", "晴天")).expect("map track");
         assert_eq!(track.resource_ref.to_string(), "qq:0039MnYb0qxYhV");
@@ -26911,7 +27012,7 @@ mod tests {
 
     #[test]
     fn playlist_detail_and_tracks_share_strict_metadata_and_pagination_mapping() {
-        let raw = json!({
+        let mut raw = json!({
             "code": 0,
             "subcode": 0,
             "msg": "",
@@ -26939,6 +27040,7 @@ mod tests {
             "total_song_num": 2,
             "hasmore": 1
         });
+        raw["songlist"][0]["pubtime"] = json!("1704038400");
         let locator = parse_qq_playlist_locator("12345").expect("locator");
         let detail = parse_qq_playlist_detail(raw.clone()).expect("detail response");
         validate_qq_playlist_detail_page(&detail, 0, 1).expect("detail pagination");
@@ -26955,6 +27057,7 @@ mod tests {
 
         let tracks = map_qq_playlist_tracks(0, 1, detail, raw).expect("tracks");
         assert_eq!(tracks.items.len(), 1);
+        assert_eq!(tracks.items[0].extensions["published_at"], "2024-01-01");
         assert_eq!(
             tracks.items[0].resource_ref.to_string(),
             "qq:0039MnYb0qxYhV"
