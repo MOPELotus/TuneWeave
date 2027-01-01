@@ -28,6 +28,10 @@ future ports can be audited precisely.
 
 - Source: https://github.com/MFC-Creations/NeteaseCloudMusicApi
 - Reviewed commit: `eca6c3f427c17b8841ba12b72e832ce7324d9af5`
+- Additional reviewed commit: `9140952dd469dbd3a8d1979fc3ea03bb3582eb9c`
+  (annual report paths and optional XEAPI device fields).
+- Additional reviewed proposal: [PR #22](https://github.com/MFC-Creations/NeteaseCloudMusicApi/pull/22)
+  (offline playlist entries and entrance, `f38ef4b28c2df129606615472f5c8ba2f5d9c426`).
 - License: MIT
 - Used for: PC search chart directory and detail request behavior, verified
   against the official service.
@@ -68,6 +72,8 @@ independent implementation of observed request and response behavior.
 - Reviewed commit: `62ac8e2f209438d5d480a1dc9dd78b50a52b5748`
 - Additional reviewed commit: `ea838d367cd13650920448e4777c52fabbbc72f3`
   (artist, album, comment, recommendation and favorite category queries).
+- Additional reviewed proposal: [PR #315](https://github.com/MakcRe/KuGouMusicApi/pull/315)
+  (monthly and annual report endpoints, `da33ef0c4723e9f2b25c0af2443eec3ce2bf6330`).
 - License: MIT
 - Used for: KuGou request signing, device identity, authentication, catalog,
   lyric, playlist, and media URL behavior research.
@@ -80,6 +86,8 @@ independent implementation of observed request and response behavior.
   (mobile chart catalogue endpoint, verified against the official service).
 - Additional reviewed commit: `c21cc3cbd2fe039f92e3516bf225349c8a9e15fb`
   (playlist square recommendation endpoint).
+- Additional reviewed commit: `83a76cfe14e6c93a9eba5915b505add4fc4f545d`
+  (PC artist and album searches, curated playlists and cloud listing).
 - License: Apache License 2.0
 - Used for: Migu catalog, login, PACM token, resource identity, entitlement,
   and media URL behavior research.
@@ -101,6 +109,8 @@ independent implementation of observed request and response behavior.
 - Reviewed commit: `b299302e3163765d3efcc9df592700b41867c3d8`
 - Additional reviewed commit: `6353508e84cd357b5bc3acf32d95a16e01bbe20c`
   (Soda chart identifiers and discovery sub-channel protocol facts).
+- Additional reviewed commit: `6bd415678fd363d7e2811b92cef79aebd9c77f35`
+  (KuGou public playlist links and pagination, QQ Music release date fields).
 - License: GNU Affero General Public License v3.0
 - Used for: Kuwo lyric, album, playlist, and field-model research, plus Soda
   Music share, `track_v2`, lyric, catalog, entitlement, and session research.
