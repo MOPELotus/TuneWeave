@@ -1704,10 +1704,12 @@ fn map_bilibili_session_profile(
 }
 
 fn map_bilibili_search_video(item: BilibiliSearchVideo) -> Result<Video> {
-    let identity = item.bvid.as_ref().map_or_else(
-        || BilibiliVideoIdentity::Aid(item.aid),
-        |bvid| BilibiliVideoIdentity::Bvid(bvid.clone()),
-    );
+    let identity = item
+        .bvid
+        .as_ref()
+        .map_or(BilibiliVideoIdentity::Aid(item.aid), |bvid| {
+            BilibiliVideoIdentity::Bvid(bvid.clone())
+        });
     let id = identity.canonical_id();
     let resource_ref = identity.resource_ref()?;
     let creator_ref = ResourceRef::new(Platform::Bilibili, format!("user:{}", item.author_id))
