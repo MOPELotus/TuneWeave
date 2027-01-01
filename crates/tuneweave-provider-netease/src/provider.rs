@@ -17032,14 +17032,22 @@ fn map_netease_listening_rights_gain(
         .get("code")
         .and_then(json_i64)
         .or_else(|| data.get("code").and_then(json_i64));
-    let message = [data, &response]
-        .into_iter()
-        .flat_map(|value| ["message", "msg"].map(|field| value.get(field)))
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::trim)
-        .find(|value| !value.is_empty())
-        .map(str::to_owned);
+    let reason = (granted == Some(false))
+        .then(|| data.get("showContent"))
+        .flatten();
+    let message = [
+        reason,
+        data.get("message"),
+        data.get("msg"),
+        response.get("message"),
+        response.get("msg"),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(Value::as_str)
+    .map(str::trim)
+    .find(|value| !value.is_empty())
+    .map(str::to_owned);
     Ok(ListeningRightsGainResult {
         request_uid: request_uid.map(str::to_owned),
         granted,
@@ -19222,6 +19230,24 @@ mod tests {
         assert_eq!(result.extensions["request_uid_source"], "explicit");
         assert_eq!(result.extensions["request"], rights_param);
         assert_eq!(result.extensions["response"]["data"]["future"], true);
+    }
+
+    #[test]
+    fn listening_rights_gain_reports_task_failure_even_for_code_200() {
+        for (flag, content, expected) in [
+            (false, " 广告任务未完成 ", "广告任务未完成"),
+            (false, " ", "平台提示"),
+            (true, "任务提示", "平台提示"),
+        ] {
+            let response = json!({"code":200, "message":"平台提示",
+                "data":{"gainFlag":flag, "showContent":content, "rightsUpperLimit":true}});
+            let result =
+                map_netease_listening_rights_gain(None, "missing", json!({}), response.clone())
+                    .unwrap();
+            assert_eq!(result.granted, Some(flag));
+            assert_eq!(result.message.as_deref(), Some(expected));
+            assert_eq!(result.extensions["response"], response);
+        }
     }
 
     #[test]
