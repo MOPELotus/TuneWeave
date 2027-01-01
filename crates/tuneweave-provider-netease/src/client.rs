@@ -1353,6 +1353,7 @@ impl NeteaseClient {
         .map_err(|error| xeapi_crypto_error("encrypt request", error))?;
         let build_version = unix_time_seconds().to_string();
         let cookie = CookieValues::parse(self.cookie.as_deref());
+        let xeapi_cookie = self.xeapi_cookie(&build_version)?;
         let mut request = self.apply_network_identity(
             self.http
                 .post(format!(
@@ -1363,7 +1364,6 @@ impl NeteaseClient {
                 .header(header::USER_AGENT, XEAPI_USER_AGENT)
                 .header("x-client-enc-state", "ENCRYPTED")
                 .header("x-aeapi", "true")
-                .header("x-deviceid", &self.device_id)
                 .header("x-os", "android")
                 .header("x-osver", "16")
                 .header(
@@ -1374,10 +1374,14 @@ impl NeteaseClient {
                         "9.1.65"
                     },
                 )
-                .header("x-sdeviceid", &self.device_id)
-                .header("x-buildver", &build_version)
-                .header(header::COOKIE, self.xeapi_cookie(&build_version)?),
+                .header("x-buildver", &build_version),
         );
+        for (name, key) in [("x-deviceid", "deviceId"), ("x-sdeviceid", "sDeviceId")] {
+            if let Some(id) = cookie_value(Some(&xeapi_cookie), key) {
+                request = request.header(name, id);
+            }
+        }
+        request = request.header(header::COOKIE, xeapi_cookie);
         if let Some(music_u) = cookie.music_u {
             request = request.header("x-music-u", music_u);
         }
@@ -2377,10 +2381,16 @@ fn xeapi_cookie_header(cookie: Option<&str>, device_id: &str, build_version: &st
         ("deviceId".to_owned(), device_id.to_owned()),
         ("os".to_owned(), "android".to_owned()),
         ("osver".to_owned(), "16".to_owned()),
-        ("sDeviceId".to_owned(), device_id.to_owned()),
     ]);
     for part in cookie.unwrap_or_default().split(';') {
         insert_cookie_pair(&mut cookies, part);
+    }
+    // Registration uses the client device. A separate secondary device ID
+    // may be supplied by the account, otherwise inherit the active device.
+    if let Some(primary) = cookies.get("deviceId").cloned().filter(|id| !id.is_empty()) {
+        cookies.entry("sDeviceId".into()).or_insert(primary);
+    } else {
+        cookies.remove("deviceId");
     }
     cookies
         .into_iter()
@@ -2861,6 +2871,19 @@ mod tests {
         assert!(cookie.contains("sDeviceId=device-id"));
         assert!(cookie.contains("buildver=1784194692"));
         assert!(cookie.contains("os=pc"));
+    }
+
+    #[test]
+    fn xeapi_secondary_device_respects_account_identity_and_empty_fields() {
+        for (input, expected) in [
+            ("deviceId=imported", Some("imported")),
+            ("deviceId=imported;sDeviceId=secondary", Some("secondary")),
+            ("sDeviceId=", Some("local")),
+            ("deviceId=;sDeviceId=", None),
+        ] {
+            let cookie = xeapi_cookie_header(Some(input), "local", "123");
+            assert_eq!(cookie_value(Some(&cookie), "sDeviceId"), expected);
+        }
     }
 
     #[test]

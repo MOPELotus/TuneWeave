@@ -193,12 +193,18 @@ async fn discovery_calls_official_xeapi_paths_with_isolated_account_cookies() {
                 }
                 assert!(!headers.contains("fixture-default-cookie"));
                 if let Some(cookie) = cookie {
+                    let lower = headers.to_ascii_lowercase();
+                    assert!(lower.contains("x-deviceid: imported-primary"));
+                    assert!(lower.contains("x-sdeviceid: imported-secondary"));
+                    assert!(headers.contains("deviceId=imported-primary"));
+                    assert!(headers.contains("sDeviceId=imported-secondary"));
                     assert!(
                         headers
                             .to_ascii_lowercase()
                             .contains(&format!("x-music-u: {cookie}"))
                     );
                 } else {
+                    assert!(!headers.contains("imported-"));
                     assert!(!headers.to_ascii_lowercase().contains("x-music-u:"));
                     assert!(!headers.contains("MUSIC_U="));
                 }
@@ -229,7 +235,7 @@ async fn discovery_calls_official_xeapi_paths_with_isolated_account_cookies() {
     provider
         .install_session_in_memory(
             "selected".to_owned(),
-            "MUSIC_U=fixture-selected-cookie".to_owned(),
+            "MUSIC_U=fixture-selected-cookie; deviceId=imported-primary; sDeviceId=imported-secondary".to_owned(),
         )
         .unwrap();
 
